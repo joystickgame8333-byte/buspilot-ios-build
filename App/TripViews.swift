@@ -208,6 +208,15 @@ struct TripFooter: View {
                         .font(.caption2)
                         .accessibilityIdentifier("speech-count")
                 }
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("-pause-legacy-replay-for-ui-test") {
+                    Button(model.legacyReplayPausedForTests ? "המשך בדיקה" : "השהיית בדיקה") {
+                        model.legacyReplayPausedForTests.toggle()
+                    }
+                    .font(.caption2)
+                    .accessibilityIdentifier("pause-legacy-replay-for-ui-test")
+                }
+                #endif
             }
         }
         .padding(13)

@@ -30,6 +30,9 @@ final class DriverModel {
     private(set) var fixedReplay: FixedRouteReplay?
     private(set) var fixedError: String?
     var fixedPaused = false
+    #if DEBUG
+    var legacyReplayPausedForTests = false
+    #endif
     var isNight = false
     var isPitched = false
     var isMuted = false
@@ -182,6 +185,9 @@ final class DriverModel {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { break }
                 guard let self, self.mode == .simulation else { break }
+                #if DEBUG
+                if self.legacyReplayPausedForTests { continue }
+                #endif
                 self.tickSimulation()
                 if self.tracker?.phase == .arrived { break }
             }
@@ -270,6 +276,9 @@ final class DriverModel {
 
     private func begin(_ route: BusRoute, mode: Mode) {
         endTrip()
+        #if DEBUG
+        legacyReplayPausedForTests = false
+        #endif
         self.mode = mode
         tracker = TripTracker(route: route)
         sample = nil

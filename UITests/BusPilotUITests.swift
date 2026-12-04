@@ -72,7 +72,7 @@ final class BusPilotUITests: XCTestCase {
     func testWZDFRoadLayerPreviewAndCamera() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-test-wzdf-roads"]
+        app.launchArguments = ["-test-wzdf-roads", "-pause-legacy-replay-for-ui-test"]
         app.launch()
         let source = app.buttons["map-sources"]
         XCTAssertTrue(source.waitForExistence(timeout: 15))
@@ -93,6 +93,7 @@ final class BusPilotUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["live-blocked"].firstMatch.waitForExistence(timeout: 8))
         app.buttons["start-simulation"].tap()
         XCTAssertTrue(app.staticTexts["simulation-status"].waitForExistence(timeout: 12))
+        pauseLegacyReplay(in: app)
         chooseMapControl(in: app, title: "תצוגה דו־ממדית")
         chooseMapControl(in: app, title: "תצוגה תלת־ממדית")
         chooseMapControl(in: app, title: "תצוגת לילה")
@@ -169,7 +170,7 @@ final class BusPilotUITests: XCTestCase {
     func testRoutePreviewAndSimulatedDeviation() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-ui-testing"]
+        app.launchArguments = ["-ui-testing", "-pause-legacy-replay-for-ui-test"]
         app.launch()
         let search = app.buttons["open-search"]
         XCTAssertTrue(search.waitForExistence(timeout: 20))
@@ -228,6 +229,7 @@ final class BusPilotUITests: XCTestCase {
         let speech = app.staticTexts["speech-count"]
         let spoken = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", "הנחיות קוליות 0"), object: speech)
         XCTAssertEqual(XCTWaiter.wait(for: [spoken], timeout: 10), .completed)
+        pauseLegacyReplay(in: app)
         chooseMapControl(in: app, title: "תצוגת לילה")
         let nightMapReady = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "המפה נטענה"), object: mapSource)
         XCTAssertEqual(XCTWaiter.wait(for: [nightMapReady], timeout: 20), .completed)
@@ -277,7 +279,14 @@ final class BusPilotUITests: XCTestCase {
         app.buttons["map-display"].tap()
         let entry = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
         XCTAssertTrue(entry.waitForExistence(timeout: 8))
-        entry.tap()
+        entry.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    }
+
+    private func pauseLegacyReplay(in app: XCUIApplication) {
+        let pause = app.buttons["pause-legacy-replay-for-ui-test"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 5))
+        pause.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["pause-legacy-replay-for-ui-test"].label.contains("המשך"))
     }
 
     private func capture(_ app: XCUIApplication, name: String) {

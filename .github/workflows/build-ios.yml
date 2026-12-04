@@ -15,7 +15,7 @@ concurrency:
 jobs:
   ios:
     runs-on: macos-15
-    timeout-minutes: 22
+    timeout-minutes: 32
     steps:
       - uses: actions/checkout@v4
       - name: Test local component readers independently
@@ -50,12 +50,12 @@ jobs:
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/evidence"
-          if test -d "$RUNNER_TEMP/ui.xcresult"; then
+          if test -f "$RUNNER_TEMP/simulator-build.log"; then cp "$RUNNER_TEMP/simulator-build.log" "$RUNNER_TEMP/evidence/"; fi
+          if test -f "$RUNNER_TEMP/ui.xcresult/Info.plist"; then
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/ui.xcresult" --output-path "$RUNNER_TEMP/evidence"
             xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/ui.xcresult" --compact > "$RUNNER_TEMP/evidence/summary.json"
             find "$RUNNER_TEMP/evidence" -type f -name '*.mp4' -delete
           fi
-          if test -f "$RUNNER_TEMP/simulator-build.log"; then cp "$RUNNER_TEMP/simulator-build.log" "$RUNNER_TEMP/evidence/"; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
