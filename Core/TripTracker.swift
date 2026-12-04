@@ -1,0 +1,160 @@
+import Foundation
+
+struct LocationSample: Equatable, Sendable {
+    let point: Point
+    let course: Double?
+    let speed: Double
+    let accuracy: Double
+    let time: Double
+}
+
+enum TripPhase: Equatable {
+    case waitingForStart, onRoute, inaccurate, offRoute, missedStop, arrived
+}
+
+struct TripTracker {
+    let route: BusRoute
+    let path: RoutePath
+    private(set) var phase = TripPhase.waitingForStart
+    private(set) var progress = 0.0
+    private(set) var visits = 0
+    private(set) var matched: RouteProjection?
+    private var latestTime: Double?
+    private var misses = 0
+    private var recoveringMatches = 0
+    private var sawStop = false
+    private var lastAccepted: RouteProjection?
+    private var missedCheckpoint = false
+
+    init(route: BusRoute) {
+        self.route = route
+        path = RoutePath(route.geometry)
+    }
+
+    var nextStop: Stop? { route.stops.dropFirst(visits).first }
+    var remainingMeters: Double { max(0, path.length - progress) }
+    var activeSection: InstructionSection? { route.sections.first { $0.start <= progress && progress <= $0.end } }
+    var nextManeuver: Maneuver? {
+        guard let matched, matched.meters >= progress - 20 else { return nil }
+        return activeSection?.maneuvers.first { $0.meters >= progress - 7 }
+    }
+
+    mutating func ingest(_ sample: LocationSample) {
+        guard phase != .arrived, sample.time.isFinite, sample.time > (latestTime ?? -.infinity) else { return }
+        let elapsed = min(sample.time - (latestTime ?? sample.time), 8)
+        latestTime = sample.time
+        guard sample.point.valid, (0...45).contains(sample.accuracy),
+              sample.speed.isFinite, sample.course?.isFinite != false else {
+            matched = nil
+            phase = .inaccurate
+            return
+        }
+        let direction = sample.speed >= 2.5 ? sample.course : nil
+        let speed = max(0, sample.speed)
+        let lastAlong = lastAccepted?.meters ?? 0
+        let expected = lastAlong + speed * elapsed
+        let forward = min(185, max(36, speed * elapsed * 1.43 + min(sample.accuracy, 25) + 19))
+        let backtrack = phase == .offRoute || phase == .missedStop || phase == .inaccurate ? 125.0 : 45.0
+        let lower = lastAccepted == nil ? 0 : max(0, lastAlong - backtrack)
+        let upper = lastAccepted == nil ? 48 : progress + forward
+        let threshold = min(34, max(17, sample.accuracy * 1.25))
+        guard let projection = path.project(sample.point, from: lower, to: upper,
+                                            course: direction, expected: lastAccepted == nil ? 0 : expected),
+              projection.offset <= threshold else {
+            matched = nil
+            recoveringMatches = 0
+            misses += 1
+            if lastAccepted == nil { phase = .waitingForStart }
+            else if missedCheckpoint { phase = .missedStop }
+            else if misses >= 3 { phase = .offRoute }
+            return
+        }
+        if let stop = nextStop, projection.meters > stop.meters + 42, !sawStop {
+            missedCheckpoint = true
+            phase = .missedStop
+            matched = nil
+            recoveringMatches = 0
+            return
+        }
+        if phase == .offRoute || missedCheckpoint {
+            recoveringMatches += 1
+            guard recoveringMatches >= 2 else { return }
+        }
+        misses = 0
+        recoveringMatches = 0
+        missedCheckpoint = false
+        lastAccepted = projection
+        matched = projection
+        phase = .onRoute
+        progress = max(progress, projection.meters)
+        visitIfObserved(projection, sample: sample)
+        if visits == route.stops.count, progress >= path.length - 15 {
+            progress = path.length
+            phase = .arrived
+        }
+    }
+
+    mutating func loseLocation() {
+        guard phase != .arrived else { return }
+        matched = nil
+        recoveringMatches = 0
+        phase = .inaccurate
+    }
+
+    private mutating func visitIfObserved(_ projection: RouteProjection, sample: LocationSample) {
+        guard let stop = nextStop else { return }
+        let along = projection.meters - stop.meters
+        let reference = path.position(at: stop.meters)
+        if abs(along) <= 27 && sample.point.distance(to: reference) <= 36
+            && sample.point.distance(to: stop.point) <= max(55, reference.distance(to: stop.point) + 24) {
+            sawStop = true
+        }
+        if sawStop && (along >= -7 || (stop.sequence == route.stops.count && projection.meters >= path.length - 12)) {
+            visits += 1
+            sawStop = false
+        }
+    }
+
+    var recoveryTarget: Double? {
+        guard (phase == .offRoute || phase == .missedStop), let stop = nextStop, visits > 0 else { return nil }
+        let candidate = min(progress + 40, stop.meters - 45)
+        guard candidate >= max(route.stops[visits - 1].meters + 12, progress - 110),
+              route.sections.contains(where: { candidate > $0.start + 10 && candidate < $0.end - 10 })
+        else { return nil }
+        return candidate
+    }
+}
+
+struct SpeechCue: Equatable {
+    let text: String
+    let language: String
+    var recordingParts: [String]? = nil
+}
+
+struct Guidance {
+    private var announced = Set<String>()
+
+    mutating func cue(for tracker: TripTracker, speed: Double) -> SpeechCue? {
+        guard tracker.phase == .onRoute, tracker.matched != nil,
+              let turn = tracker.nextManeuver else { return nil }
+        return cue(for: turn, at: tracker.progress, speed: speed)
+    }
+
+    mutating func cue(for turn: Maneuver, at meters: Double, speed: Double) -> SpeechCue? {
+        let distance = turn.meters - meters
+        let advance = min(max(speed * 11, 90), 285)
+        let commit = min(max(speed * 2.2, 22), 65)
+        if distance <= commit {
+            guard announced.insert("turn-" + turn.id).inserted else { return nil }
+            return SpeechCue(text: turn.spokenInstruction, language: "he-IL")
+        }
+        if distance <= advance, turn.type >= 8, turn.type != 27,
+           announced.insert("alert-" + turn.id).inserted {
+            let estimate = Int((distance / 10).rounded()) * 10
+            let distanceText = "בעוד \(estimate) מטרים"
+            return SpeechCue(text: "\(distanceText). \(turn.advanceInstruction)", language: "he-IL",
+                             recordingParts: [distanceText, turn.advanceInstruction])
+        }
+        return nil
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "version": 8,
+  "name": "BusPilot local roads night",
+  "sources": {},
+  "layers": [
+    { "id": "ground", "type": "background", "paint": { "background-color": "#23313d" } }
+  ]
+}

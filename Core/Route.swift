@@ -1,0 +1,151 @@
+import Foundation
+
+struct Stop: Codable, Identifiable, Sendable {
+    let sequence: Int
+    let code: String
+    let stopID: String
+    let arabic: String
+    let hebrew: String
+    let point: Point
+    let meters: Double
+    let seconds: Double
+
+    var id: Int { sequence }
+    var name: String { hebrew }
+}
+
+struct Maneuver: Codable, Identifiable, Sendable {
+    let id: String
+    let meters: Double
+    let type: Int
+    let instruction: String
+    let alertSpeech: String?
+    let turnSpeech: String
+    var roundaboutExit: Int? = nil
+    var laneGuide: LaneGuide? = nil
+
+    var displayInstruction: String { hebrewOnly(instruction) }
+    var advanceInstruction: String { hebrewOnly(alertSpeech ?? instruction) }
+    var spokenInstruction: String { hebrewOnly(turnSpeech) }
+
+    private func hebrewOnly(_ text: String) -> String {
+        let containsForeignLetters = text.unicodeScalars.contains {
+            CharacterSet.letters.contains($0) && !(0x0590...0x05FF).contains($0.value)
+        }
+        guard containsForeignLetters else { return text }
+        if let roundaboutExit { return "בכיכר, צא ביציאה מספר \(roundaboutExit)" }
+        switch type {
+        case 9, 10, 11, 18, 20, 23, 37: return "פנה ימינה"
+        case 14, 15, 16, 19, 21, 24, 38: return "פנה שמאלה"
+        case 12, 13: return "בצע פניית פרסה"
+        case 26: return "היכנס לכיכר"
+        case 27: return "צא מהכיכר"
+        default: return "המשך במסלול הקו"
+        }
+    }
+}
+
+struct LaneGuide: Codable, Equatable, Sendable {
+    struct Lane: Codable, Equatable, Sendable {
+        let indications: [String]
+        let active: Bool
+        let valid: Bool
+    }
+
+    let beginMeters: Double
+    let lanes: [Lane]
+}
+
+struct InstructionSection: Codable, Sendable {
+    let start: Double
+    let end: Double
+    let maneuvers: [Maneuver]
+}
+
+struct RouteAudit: Codable, Sendable {
+    let engine: String
+    let costing: String
+    let checkedAt: String
+    let verdict: String
+    let worstOffset: Double
+    let reason: String
+    var fieldApproved: Bool? = nil
+}
+
+struct BusRoute: Codable, Identifiable, Sendable {
+    let id: String
+    let number: String
+    let agency: String
+    let direction: String
+    let directionTitle: String?
+    let tripID: String
+    let shapeID: String
+    let feedDate: String
+    let source: URL
+    let geometry: [Point]
+    let stops: [Stop]
+    let audit: RouteAudit
+    let sections: [InstructionSection]
+
+    var destination: String { directionTitle ?? stops.last?.name ?? "" }
+
+    var allowsLiveNavigation: Bool {
+        guard audit.fieldApproved == true, audit.verdict == "continuous", audit.costing == "bus", audit.worstOffset <= 25,
+              sections.count == 1, let section = sections.first else { return false }
+        return !section.maneuvers.isEmpty && section.start <= 8
+            && section.end >= RoutePath(geometry).length - 8
+    }
+
+    func validate() throws {
+        guard geometry.count > 1, geometry.allSatisfy(\.valid), stops.count >= 2 else {
+            throw RouteError.invalidPackage
+        }
+        let path = RoutePath(geometry)
+        guard path.length > 0,
+              stops.map(\.sequence) == Array(1...stops.count),
+              stops.allSatisfy({ $0.point.valid && !$0.code.isEmpty && $0.meters >= 0
+                  && $0.meters <= path.length + 1 && $0.seconds >= 0 }),
+              zip(stops, stops.dropFirst()).allSatisfy({ $0.0.meters < $0.1.meters && $0.0.seconds <= $0.1.seconds }),
+              zip(sections, sections.dropFirst()).allSatisfy({ $0.0.end <= $0.1.start })
+        else { throw RouteError.invalidPackage }
+        for section in sections {
+            guard section.start >= 0, section.start < section.end, section.end <= path.length + 1,
+                  !section.maneuvers.isEmpty,
+                  zip(section.maneuvers, section.maneuvers.dropFirst()).allSatisfy({ $0.0.meters <= $0.1.meters }),
+                  section.maneuvers.allSatisfy({ $0.meters >= section.start && $0.meters <= section.end
+                      && !$0.instruction.isEmpty && !$0.turnSpeech.isEmpty
+                      && ($0.roundaboutExit.map { $0 >= 1 && $0 <= 12 } ?? true)
+                      && ($0.laneGuide.map { $0.beginMeters >= section.start && $0.lanes.contains(where: \.active) } ?? true) })
+            else { throw RouteError.invalidPackage }
+        }
+    }
+
+    func unverifiedIntervals(length: Double) -> [ClosedRange<Double>] {
+        var ends = 0.0
+        var missing = [ClosedRange<Double>]()
+        for section in sections {
+            if section.start - ends > 8 { missing.append(ends...section.start) }
+            ends = section.end
+        }
+        if length - ends > 8 { missing.append(ends...length) }
+        return missing
+    }
+
+    func scheduledTimeRemaining(at progress: Double) -> Double {
+        guard let end = stops.last else { return 0 }
+        for (a, b) in zip(stops, stops.dropFirst()) where progress <= b.meters {
+            let fraction = min(max((progress - a.meters) / (b.meters - a.meters), 0), 1)
+            return max(0, end.seconds - (a.seconds + (b.seconds - a.seconds) * fraction))
+        }
+        return 0
+    }
+
+    func matches(query: String) -> Bool {
+        let digits = query.trimmingCharacters(in: .whitespacesAndNewlines).map {
+            $0.wholeNumberValue.map(String.init) ?? String($0)
+        }.joined()
+        return digits.isEmpty || number.contains(digits)
+    }
+}
+
+enum RouteError: Error { case invalidPackage }

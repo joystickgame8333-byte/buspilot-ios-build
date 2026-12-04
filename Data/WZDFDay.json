@@ -1,0 +1,8 @@
+{
+  "version": 8,
+  "name": "BusPilot local roads day",
+  "sources": {},
+  "layers": [
+    { "id": "ground", "type": "background", "paint": { "background-color": "#e9ede3" } }
+  ]
+}

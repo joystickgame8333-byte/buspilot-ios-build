@@ -1,0 +1,543 @@
+import AVFoundation
+import CoreLocation
+import Foundation
+import Observation
+import UIKit
+
+@MainActor
+@Observable
+final class DriverModel {
+    enum Mode { case browse, preview, driving, simulation, fixedLab }
+    enum Demo { case fullRoute, recordedRecovery, laneApproach }
+
+    let routes: [BusRoute]
+    let localRoads = LocalRoadMaps()
+    private(set) var route: BusRoute?
+    private(set) var mode = Mode.browse
+    private(set) var tracker: TripTracker?
+    private(set) var sample: LocationSample?
+    private(set) var following = false
+    private(set) var cameraRequest = 0
+    private(set) var fitRequest = 0
+    private(set) var zoomSteps = 0
+    private(set) var speechCount = 0
+    private(set) var voiceUnavailable = false
+    private(set) var spokenVoice: String?
+    private(set) var simulatedDeviation = false
+    private(set) var hasRecovered = false
+    private(set) var recovery: RecoveryPlan?
+    private(set) var locationIssue: String?
+    private(set) var fixedReplay: FixedRouteReplay?
+    private(set) var fixedError: String?
+    var fixedPaused = false
+    var isNight = false
+    var isPitched = false
+    var isMuted = false
+    var replayRate = 1.0
+    var mapStatus = MapStatus.loading
+    var mapReload = 0
+
+    enum MapStatus { case loading, ready, failed }
+
+    private let gps = DeviceLocation()
+    private let voice = AVSpeechSynthesizer()
+    let racheli = RacheliVoice()
+    private var guidance = Guidance()
+    private var playback: Task<Void, Never>?
+    private var locationWatchdog: Task<Void, Never>?
+    private var recoveryTask: Task<Void, Never>?
+    private var recoveryAttempt = 0
+    private var simulatorTravel = 0.0
+    private var simulatorClock = 0.0
+    private var simulatedDeviationTime = 0.0
+    private var requestPending = false
+    private var resumeIdleTimer = false
+    private var recoveryAlong = 0.0
+    private var armedScenario: RecoveryScenario?
+    private var activeScenario: RecoveryScenario?
+
+    init() {
+        let files = Bundle.main.urls(forResourcesWithExtension: "json", subdirectory: nil) ?? []
+        routes = files.filter { $0.lastPathComponent.hasPrefix("Route") }.compactMap { url in
+            do {
+                let route = try JSONDecoder().decode(BusRoute.self, from: Data(contentsOf: url))
+                try route.validate()
+                return route
+            } catch {
+                return nil
+            }
+        }.sorted { ($0.number, $0.direction, $0.id) > ($1.number, $1.direction, $1.id) }
+        voice.usesApplicationAudioSession = false
+        gps.onLocation = { [weak self] sample in self?.receiveGPS(sample) }
+        gps.onIssue = { [weak self] issue in self?.locationFailed(issue) }
+    }
+
+    var isTrip: Bool { mode == .driving || mode == .simulation }
+    var canStartLive: Bool {
+        #if COMPONENT_LAB
+        false
+        #else
+        route?.allowsLiveNavigation == true
+        #endif
+    }
+    var displayedRoute: BusRoute? { mode == .browse ? nil : route }
+    var localMapBounds: WZDFBounds? {
+        let geometry = routes.flatMap(\.geometry)
+        guard let first = geometry.first else { return nil }
+        let limits = geometry.reduce((west: first.lon, south: first.lat, east: first.lon, north: first.lat)) {
+            (min($0.west, $1.lon), min($0.south, $1.lat), max($0.east, $1.lon), max($0.north, $1.lat))
+        }
+        let margin = 18_000
+        return WZDFBounds(west: Int(limits.west * 1_000_000) - margin,
+                          south: Int(limits.south * 1_000_000) - margin,
+                          east: Int(limits.east * 1_000_000) + margin,
+                          north: Int(limits.north * 1_000_000) + margin)
+    }
+    var heading: Double {
+        if let fixedReplay { return fixedReplay.tracker.match?.bearing ?? fixedReplay.sample?.course ?? 0 }
+        if let sample, sample.speed >= 2, let course = sample.course { return course }
+        return tracker?.matched?.bearing ?? 0
+    }
+    var speedKPH: Int? {
+        guard let sample = fixedReplay?.sample ?? sample, (0...100).contains(sample.speed),
+              (0...45).contains(sample.accuracy) else { return nil }
+        return Int((sample.speed * 3.6).rounded())
+    }
+    var displayedPosition: Point? {
+        if let fixedReplay {
+            if fixedReplay.tracker.phase == .tracking || fixedReplay.tracker.phase == .arrived {
+                return fixedReplay.tracker.match?.point
+            }
+            return fixedReplay.sample?.point
+        }
+        return tracker?.matched?.point ?? sample?.point
+    }
+    var nextInstruction: Maneuver? {
+        guard let tracker else { return nil }
+        if let recovery { return recovery.maneuvers.first { $0.meters >= recoveryAlong - 7 } }
+        return tracker.matched == nil ? nil : tracker.nextManeuver
+    }
+    var hasRecoveryScenario: Bool {
+        route?.id == "28085" && Bundle.main.url(forResource: "SimulationRecovery381", withExtension: "json") != nil
+    }
+    var hasLaneScenario: Bool { route.map { firstLaneApproach($0) != nil } ?? false }
+    var instructionDistance: Double? {
+        nextInstruction.map { max(0, $0.meters - (recovery == nil ? tracker?.progress ?? 0 : recoveryAlong)) }
+    }
+    var nearbyManeuverPoint: Point? {
+        guard let maneuver = nextInstruction, let distance = instructionDistance, distance <= 350 else { return nil }
+        return (recovery?.path ?? tracker?.path)?.position(at: maneuver.meters)
+    }
+    var laneGuide: LaneGuide? {
+        guard let guide = nextInstruction?.laneGuide, let tracker,
+              tracker.matched != nil, tracker.progress >= guide.beginMeters, recovery == nil
+        else { return nil }
+        return guide
+    }
+
+    func showRoute() {
+        guard route != nil else { return }
+        endTrip()
+        mode = .preview
+        following = false
+        isPitched = false
+        fitRequest += 1
+    }
+
+    func showRoute(_ route: BusRoute) {
+        self.route = route
+        showRoute()
+    }
+
+    func showBrowse() {
+        endTrip()
+        mode = .browse
+        following = false
+    }
+
+    func startLive() {
+        guard let route, canStartLive else { return }
+        begin(route, mode: .driving)
+        gps.start()
+    }
+
+    func startSimulation(_ demo: Demo = .fullRoute) {
+        guard let route else { return }
+        begin(route, mode: .simulation)
+        if demo == .recordedRecovery, let url = Bundle.main.url(forResource: "SimulationRecovery381", withExtension: "json"),
+           let data = try? Data(contentsOf: url) {
+            armedScenario = try? RecoveryScenario.load(data, for: route)
+        }
+        simulatorTravel = 0
+        simulatorClock = 0
+        simulatedDeviation = false
+        simulatedDeviationTime = 0
+        hasRecovered = false
+        if demo == .laneApproach, let approach = firstLaneApproach(route) {
+            prepareReplay(to: max(0, approach.beginMeters - 18), route: route)
+        } else {
+            acceptSimulation(at: 0, elapsed: 1)
+        }
+        playback = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { break }
+                guard let self, self.mode == .simulation else { break }
+                self.tickSimulation()
+                if self.tracker?.phase == .arrived { break }
+            }
+        }
+    }
+
+    func startFixedReplay(_ course: FixedCourse) -> Bool {
+        guard let map = localRoads.map, var replay = try? FixedRouteReplay(course: course, map: map) else {
+            fixedError = "נתוני הכבישים למקטע אינם זמינים במפה המקומית"
+            return false
+        }
+        endTrip()
+        fixedError = nil
+        fixedPaused = false
+        mode = .fixedLab
+        following = true
+        isPitched = true
+        cameraRequest += 1
+        replay.tick(pitched: true)
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-test-fixed-route") {
+            for _ in 0..<4 { replay.tick(pitched: true) }
+            fixedPaused = true
+        }
+        #endif
+        fixedReplay = replay
+        playback = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { break }
+                guard let self, self.mode == .fixedLab, var replay = self.fixedReplay else { break }
+                if self.fixedPaused { continue }
+                for _ in 0..<4 where replay.tracker.phase != .arrived { replay.tick(pitched: self.isPitched) }
+                self.fixedReplay = replay
+                if replay.tracker.phase == .arrived { break }
+            }
+        }
+        return true
+    }
+
+    func armFixedDeviation() { fixedReplay?.armBranch() }
+
+    private func firstLaneApproach(_ route: BusRoute) -> LaneGuide? {
+        route.sections.lazy.flatMap(\.maneuvers).compactMap(\.laneGuide).first
+    }
+
+    private func prepareReplay(to target: Double, route: BusRoute) {
+        var replay = TripTracker(route: route)
+        let path = replay.path
+        var fix: LocationSample
+        repeat {
+            simulatorClock += 0.25
+            fix = LocationSample(point: path.position(at: simulatorTravel), course: path.bearing(at: simulatorTravel),
+                                 speed: 17, accuracy: 4, time: simulatorClock)
+            replay.ingest(fix)
+            if simulatorTravel >= target { break }
+            simulatorTravel = min(target, simulatorTravel + 4.25)
+        } while true
+        sample = fix
+        tracker = replay
+    }
+
+    func recenter() {
+        following = true
+        cameraRequest += 1
+        if !isTrip && mode != .fixedLab && sample == nil { gps.start() }
+    }
+
+    func mapMovedByDriver() { following = false }
+
+    func zoom(by steps: Int) {
+        following = false
+        zoomSteps += steps
+    }
+
+    func injectDeviation() {
+        guard mode == .simulation, tracker?.phase == .onRoute else { return }
+        simulatedDeviationTime = 6
+        simulatedDeviation = true
+        hasRecovered = false
+    }
+
+    func pauseVoice() {
+        racheli.stop()
+        voice.stopSpeaking(at: .immediate)
+    }
+
+    private func begin(_ route: BusRoute, mode: Mode) {
+        endTrip()
+        self.mode = mode
+        tracker = TripTracker(route: route)
+        sample = nil
+        guidance = Guidance()
+        speechCount = 0
+        voiceUnavailable = false
+        spokenVoice = nil
+        following = true
+        requestPending = false
+        cameraRequest += 1
+        isPitched = true
+        resumeIdleTimer = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+    }
+
+    private func endTrip() {
+        if isTrip { UIApplication.shared.isIdleTimerDisabled = resumeIdleTimer }
+        playback?.cancel()
+        playback = nil
+        locationWatchdog?.cancel()
+        locationWatchdog = nil
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        recovery = nil
+        recoveryAlong = 0
+        armedScenario = nil
+        activeScenario = nil
+        requestPending = false
+        recoveryAttempt += 1
+        tracker = nil
+        fixedReplay = nil
+        sample = nil
+        locationIssue = nil
+        gps.stop()
+        pauseVoice()
+    }
+
+    private func tickSimulation() {
+        guard let path = tracker?.path else { return }
+        if simulatedDeviationTime > 0 {
+            simulatedDeviationTime -= 0.25
+            acceptSimulation(at: simulatorTravel, elapsed: 1, displaced: true)
+            return
+        }
+        let stepCount = Int(replayRate)
+        for _ in 0..<stepCount {
+            if let scenario = activeScenario {
+                advanceRecoveryReplay(scenario)
+            } else {
+                simulatorTravel = min(path.length, simulatorTravel + 4.25)
+                acceptSimulation(at: simulatorTravel, elapsed: 0.25)
+                if let scenario = armedScenario, simulatorTravel >= scenario.trigger { beginRecoveryReplay(scenario) }
+            }
+            if tracker?.phase == .arrived { break }
+        }
+    }
+
+    private func beginRecoveryReplay(_ scenario: RecoveryScenario) {
+        armedScenario = nil
+        simulatedDeviation = true
+        for _ in 0..<3 {
+            simulatorClock += 0.25
+            receive(LocationSample(point: scenario.plan.path.position(at: 0), course: nil,
+                                   speed: 0, accuracy: 4, time: simulatorClock))
+        }
+        if tracker?.phase != .offRoute {
+            simulatedDeviation = false
+            return
+        }
+        activeScenario = scenario
+        recovery = scenario.plan
+        recoveryAlong = 0
+    }
+
+    private func advanceRecoveryReplay(_ scenario: RecoveryScenario) {
+        let path = scenario.plan.path
+        let meters = min(path.length, recoveryAlong + 4.25)
+        recoveryAlong = meters
+        simulatorClock += 0.25
+        let course = path.bearing(at: meters)
+        let location = LocationSample(point: path.position(at: meters), course: course,
+                                      speed: 17, accuracy: 4, time: simulatorClock)
+        sample = location
+        if let turn = nextInstruction, let cue = guidance.cue(for: turn, at: meters, speed: 17) { speak(cue) }
+        if meters == path.length {
+            activeScenario = nil
+            recovery = nil
+            recoveryAlong = 0
+            simulatorTravel = scenario.target
+            acceptSimulation(at: simulatorTravel, elapsed: 0.25)
+        }
+    }
+
+    private func acceptSimulation(at meters: Double, elapsed: Double, displaced: Bool = false) {
+        guard let path = tracker?.path else { return }
+        simulatorClock += elapsed
+        let actual = path.position(at: meters)
+        let point = displaced ? Point(lat: actual.lat + 0.0011, lon: actual.lon) : actual
+        receive(LocationSample(point: point, course: path.bearing(at: meters), speed: 17,
+                               accuracy: 4, time: simulatorClock))
+    }
+
+    private func receiveGPS(_ sample: LocationSample) {
+        guard mode != .simulation else { return }
+        locationIssue = nil
+        receive(sample)
+        if !isTrip { gps.stop(); return }
+        locationWatchdog?.cancel()
+        locationWatchdog = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            self?.locationFailed("אות המיקום חלש")
+        }
+    }
+
+    private func locationFailed(_ issue: String) {
+        if mode == .simulation { return }
+        locationIssue = issue
+        tracker?.loseLocation()
+        sample = nil
+        recovery = nil
+        pauseVoice()
+    }
+
+    private func receive(_ sample: LocationSample) {
+        self.sample = sample
+        guard var tracker else { return }
+        let before = tracker.phase
+        tracker.ingest(sample)
+        self.tracker = tracker
+        if tracker.phase == .onRoute && tracker.matched != nil {
+            if simulatedDeviation && before == .offRoute {
+                simulatedDeviation = false
+                hasRecovered = true
+            }
+            if before == .offRoute || before == .missedStop {
+                recovery = nil
+                recoveryAlong = 0
+                recoveryTask?.cancel()
+                requestPending = false
+                recoveryAttempt += 1
+            }
+            if let cue = guidance.cue(for: tracker, speed: max(0, sample.speed)) { speak(cue) }
+        } else if before != tracker.phase, tracker.phase == .offRoute || tracker.phase == .missedStop {
+            pauseVoice()
+            if mode == .driving, let meters = tracker.recoveryTarget { requestRecovery(sample, meters: meters) }
+        }
+        if let recovery, let match = recovery.path.project(sample.point, from: max(0, recoveryAlong - 35),
+                                                           to: recoveryAlong + 190, course: sample.course,
+                                                           expected: recoveryAlong + max(0, sample.speed)) {
+            if match.offset <= 27 {
+                recoveryAlong = max(recoveryAlong, match.meters)
+                if let turn = nextInstruction,
+                   let cue = guidance.cue(for: turn, at: recoveryAlong, speed: max(0, sample.speed)) {
+                    speak(cue)
+                }
+            }
+            else if match.offset > 45 { self.recovery = nil; recoveryAlong = 0 }
+        }
+        if tracker.phase == .arrived {
+            if mode == .driving { gps.stop() }
+            locationWatchdog?.cancel()
+            UIApplication.shared.isIdleTimerDisabled = resumeIdleTimer
+        }
+    }
+
+    private func speak(_ cue: SpeechCue) {
+        guard !isMuted else { return }
+        pauseVoice()
+        voiceUnavailable = false
+        if let clips = racheli.catalog?.playlist(text: cue.text, parts: cue.recordingParts) {
+            racheli.play(clips, onStart: { [weak self] in
+                self?.spokenVoice = "הקלטת Racheli"
+                self?.speechCount += 1
+            }, onFailure: { [weak self] in self?.speakUsingSystem(cue) })
+            return
+        }
+        speakUsingSystem(cue)
+    }
+
+    private func speakUsingSystem(_ cue: SpeechCue) {
+        guard let selectedVoice = AVSpeechSynthesisVoice(language: cue.language) else {
+            voiceUnavailable = true
+            spokenVoice = nil
+            return
+        }
+        voiceUnavailable = false
+        let utterance = AVSpeechUtterance(string: cue.text)
+        utterance.voice = selectedVoice
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.91
+        voice.speak(utterance)
+        speechCount += 1
+        spokenVoice = "קול iOS מסונתז"
+    }
+
+    private func requestRecovery(_ sample: LocationSample, meters: Double) {
+        guard !requestPending, let tracker, let service = ValhallaRecovery.configured else { return }
+        requestPending = true
+        recoveryAttempt += 1
+        let attempt = recoveryAttempt
+        let target = tracker.path.position(at: meters)
+        let targetBearing = tracker.path.bearing(at: meters)
+        recoveryTask = Task { [weak self] in
+            let plan = try? await service.plan(from: sample, target: target, bearing: targetBearing)
+            guard let self, !Task.isCancelled, self.recoveryAttempt == attempt else { return }
+            self.requestPending = false
+            guard self.mode == .driving, self.tracker?.recoveryTarget == meters,
+                  let current = self.sample, current.point.distance(to: sample.point) < 85 else { return }
+            self.recovery = plan
+            self.recoveryAlong = 0
+        }
+    }
+}
+
+@MainActor
+private final class DeviceLocation: NSObject, @preconcurrency CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private var active = false
+    var onLocation: ((LocationSample) -> Void)?
+    var onIssue: ((String) -> Void)?
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+        manager.activityType = .automotiveNavigation
+        manager.distanceFilter = kCLDistanceFilterNone
+        manager.pausesLocationUpdatesAutomatically = false
+    }
+
+    func start() {
+        active = true
+        updateAuthorization()
+    }
+
+    func stop() {
+        active = false
+        manager.stopUpdatingLocation()
+    }
+
+    private func updateAuthorization() {
+        guard active else { return }
+        switch manager.authorizationStatus {
+        case .notDetermined: manager.requestWhenInUseAuthorization()
+        case .authorizedAlways, .authorizedWhenInUse:
+            guard manager.accuracyAuthorization == .fullAccuracy else {
+                onIssue?("יש להפעיל ״מיקום מדויק״ בהגדרות ה־iPhone.")
+                return
+            }
+            manager.startUpdatingLocation()
+        default: onIssue?("יש לאפשר גישה למיקום בהגדרות.")
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { updateAuthorization() }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard active else { return }
+        for location in locations.suffix(4) where abs(location.timestamp.timeIntervalSinceNow) <= 8 {
+            let bearing = location.course >= 0 && location.courseAccuracy >= 0 && location.courseAccuracy <= 38
+                ? location.course : nil
+            onLocation?(LocationSample(point: Point(lat: location.coordinate.latitude,
+                                                   lon: location.coordinate.longitude),
+                                       course: bearing, speed: location.speed, accuracy: location.horizontalAccuracy,
+                                       time: location.timestamp.timeIntervalSince1970))
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        if active { onIssue?("לא ניתן לאתר את האוטובוס כרגע.") }
+    }
+}

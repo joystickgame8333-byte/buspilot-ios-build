@@ -1,0 +1,12 @@
+.DS_Store
+.build/
+DerivedData/
+dist/
+*.ipa
+*.xcuserstate
+xcuserdata/
+__pycache__/
+LabFixtures/
+tiles_nt.db
+BusPilotWZDFIndex.txt
+BusPilotWZDFStrokes.json

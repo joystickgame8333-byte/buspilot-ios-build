@@ -1,0 +1,142 @@
+name: Build and test BusPilot for iPhone
+
+on:
+  push:
+    branches: [main, hebrew-navigation, component-lab, map-lab-04, map-05, fixed-route-06]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: buspilot-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test local component readers independently
+        run: |
+          python3 Scripts/component_test_fixtures.py LabFixtures
+          xcrun swiftc -O $(find ComponentLab -name '*.swift' ! -name WZDFMapImport.swift) Tests/ComponentChecks/main.swift -o "$RUNNER_TEMP/component-tests"
+          "$RUNNER_TEMP/component-tests" LabFixtures
+      - name: Test the complete official route with the native Swift tracker
+        run: |
+          xcrun swiftc -O Core/*.swift Tests/main.swift -o "$RUNNER_TEMP/route-tests"
+          "$RUNNER_TEMP/route-tests" Data/Route381.json Data/Route381Return.json Data/SimulationRecovery381.json
+      - name: Generate Xcode project
+        run: |
+          if ! command -v xcodegen > /dev/null; then HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen; fi
+          xcodegen generate
+          xcodebuild -version
+      - name: Resolve the pinned Swift packages
+        run: |
+          xcodebuild -resolvePackageDependencies -project BusPilot.xcodeproj -scheme BusPilot \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/packages"
+      - name: Test native UI and map on an iPhone simulator
+        run: |
+          simulator=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin)["devices"]; phones=[p for k in sorted(devices, reverse=True) if ".iOS-" in k for p in devices[k] if "iPhone" in p["name"] and "Duo" not in p["name"]]; print(next((p["udid"] for p in phones if p["name"] == "iPhone 17 Pro"), phones[0]["udid"]))')
+          xcrun simctl boot "$simulator"
+          xcrun simctl status_bar "$simulator" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+          set -o pipefail
+          xcodebuild -project BusPilot.xcodeproj -scheme BusPilot -configuration Debug \
+            -destination "id=$simulator" -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/simulator" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/packages" -resultBundlePath "$RUNNER_TEMP/ui.xcresult" test \
+            | tee "$RUNNER_TEMP/simulator-build.log"
+      - name: Save simulator evidence
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          if test -d "$RUNNER_TEMP/ui.xcresult"; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/ui.xcresult" --output-path "$RUNNER_TEMP/evidence"
+            xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/ui.xcresult" --compact > "$RUNNER_TEMP/evidence/summary.json"
+            find "$RUNNER_TEMP/evidence" -type f -name '*.mp4' -delete
+          fi
+          if test -f "$RUNNER_TEMP/simulator-build.log"; then cp "$RUNNER_TEMP/simulator-build.log" "$RUNNER_TEMP/evidence/"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BusPilot-simulator-evidence
+          path: ${{ runner.temp }}/evidence
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Build and package an unsigned device IPA
+        run: |
+          set -o pipefail
+          mv LabFixtures "$RUNNER_TEMP/test-fixtures"
+          xcodegen generate
+          xcodebuild -project BusPilot.xcodeproj -scheme BusPilot -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/device" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/packages" CODE_SIGNING_ALLOWED=NO build
+          out="$RUNNER_TEMP/ipa"
+          mkdir -p "$out/Payload"
+          ditto "$RUNNER_TEMP/device/Build/Products/Release-iphoneos/BusPilot.app" "$out/Payload/BusPilot.app"
+          app="$out/Payload/BusPilot.app"
+          file "$app/BusPilot" | grep 'arm64'
+          test -s "$app/Route381.json"
+          test -s "$app/Route381Return.json"
+          test -s "$app/WZDFDay.json"
+          test -s "$app/WZDFNight.json"
+          test ! -e "$app/BusPilotDay.json"
+          test ! -e "$app/BusPilotNight.json"
+          test -s "$app/Frameworks/MapLibre.framework/MapLibre"
+          test -z "$(find "$app" -name 'ComponentTest*' -o -name '*.mp3' -o -name '*.tts' -o -name '*.zip' -o -name '*.db' -o -name 'recordings.plist')"
+          cd "$out"
+          /usr/bin/zip -qry "$GITHUB_WORKSPACE/BusPilot-iPhone-unsigned.ipa" Payload
+          cd "$GITHUB_WORKSPACE"
+          shasum -a 256 BusPilot-iPhone-unsigned.ipa > BusPilot-iPhone-unsigned.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BusPilot-unsigned-iPhone
+          path: |
+            BusPilot-iPhone-unsigned.ipa
+            BusPilot-iPhone-unsigned.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BusPilot-Xcode-project
+          path: BusPilot.xcodeproj
+          if-no-files-found: error
+          retention-days: 14
+  portable-map-import:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the standalone map importer
+        run: |
+          swift --version
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libsqlite3-dev zlib1g-dev busybox-static
+          probe="$RUNNER_TEMP/map-probe"
+          cp -r Tests/MapImportProbe "$probe"
+          mkdir "$probe/Sources"
+          mv "$probe/main.swift" "$probe/Sources"
+          mv "$probe/FixedRouteChecks.swift" "$probe/Sources"
+          cp ComponentLab/{WZDFReader,WZDFRoads,WZDFMapImport}.swift "$probe/Sources"
+          cp Core/*.swift App/FixedRouteReplay.swift "$probe/Sources"
+          swift build --package-path "$probe" -c release
+      - name: Verify import and persistence with public test inputs
+        run: |
+          python3 Scripts/component_test_fixtures.py LabFixtures
+          "$RUNNER_TEMP/map-probe/.build/release/MapImportProbe" LabFixtures/ComponentTestRoads.db LabFixtures/ComponentTestRoads.zip Data/Route381.json Data/Route381Return.json 2 1
+          "$RUNNER_TEMP/map-probe/.build/release/MapImportProbe" LabFixtures/ComponentTestFixed.db LabFixtures/ComponentTestFixed.zip Data/Route381.json Data/Route381Return.json 10 1
+      - name: Package the probe for offline validation with local inputs
+        run: |
+          package="$RUNNER_TEMP/probe-runtime"
+          mkdir -p "$package/runtime" "$package/bin"
+          cp "$RUNNER_TEMP/map-probe/.build/release/MapImportProbe" "$package/"
+          cp /bin/busybox "$package/bin/"
+          ldd "$package/MapImportProbe" | awk '$2 == "=>" && $3 ~ /^\// {print $3} $1 ~ /^\// {print $1}' | xargs -r -I{} cp -L '{}' "$package/runtime/"
+          test -s "$package/runtime/ld-linux-x86-64.so.2"
+          tar -C "$package" -czf "$RUNNER_TEMP/BusPilot-MapImportProbe.tar.gz" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BusPilot-MapImportProbe
+          path: ${{ runner.temp }}/BusPilot-MapImportProbe.tar.gz
+          if-no-files-found: error
+          retention-days: 7

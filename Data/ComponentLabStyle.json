@@ -1,0 +1,12 @@
+{
+  "version": 8,
+  "name": "BusPilot Local Component Lab",
+  "sources": {},
+  "layers": [
+    {
+      "id": "lab-background",
+      "type": "background",
+      "paint": { "background-color": "#edf2f5" }
+    }
+  ]
+}

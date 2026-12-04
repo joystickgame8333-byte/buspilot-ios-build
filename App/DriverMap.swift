@@ -1,0 +1,489 @@
+import CoreLocation
+import MapLibre
+import SwiftUI
+import UIKit
+
+struct DriverMap: UIViewRepresentable {
+    let model: DriverModel
+    let selectStop: (Stop) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(model: model, selectStop: selectStop) }
+
+    func makeUIView(context: Context) -> MLNMapView {
+        let map = MLNMapView(frame: .zero, styleURL: context.coordinator.styleURL)
+        map.delegate = context.coordinator
+        map.accessibilityIdentifier = "native-map"
+        map.accessibilityLabel = "מפת המסלול"
+        map.backgroundColor = UIColor(red: 0.89, green: 0.93, blue: 0.90, alpha: 1)
+        map.minimumZoomLevel = 4
+        map.maximumZoomLevel = 20
+        map.automaticallyAdjustsContentInset = false
+        map.attributionButton.isHidden = true
+        map.compassViewPosition = .topLeft
+        map.compassViewMargins = CGPoint(x: 18, y: 175)
+        map.compassView.accessibilityLabel = "מצפן"
+        map.logoView.isHidden = true
+        map.setCenter(CLLocationCoordinate2D(latitude: 31.66, longitude: 35.14), zoomLevel: 11, animated: false)
+        return map
+    }
+
+    func updateUIView(_ map: MLNMapView, context: Context) {
+        let newStopHandler = selectStop
+        context.coordinator.selectStop = newStopHandler
+        context.coordinator.sync(map)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, @preconcurrency MLNMapViewDelegate {
+        let model: DriverModel
+        var selectStop: (Stop) -> Void
+        private var stops = [StopPin]()
+        private var visibleStops = [StopPin]()
+        private let bus = BusPin()
+        private var busOnMap = false
+        private var routeID: String?
+        private var needRouteRedraw = true
+        private var destinationSource: MLNShapeSource?
+        private var progressSource: MLNShapeSource?
+        private var returnSource: MLNShapeSource?
+        private var gapSource: MLNShapeSource?
+        private var maneuverSource: MLNShapeSource?
+        private var lastManeuverPoint: Point?
+        private var lastProgress = -1.0
+        private var lastVisits = -1
+        private var lastRecoveryPoints: [Point] = []
+        private var fitRequest = 0
+        private var cameraRequest = 0
+        private var lastTime: Double?
+        private var pitched = false
+        private var night = false
+        private var reload = 0
+        private var local = false
+        private var localRevision = 0
+        private var zoomSteps = 0
+        private var numberLabels: WZDFNumberLabels?
+        private var smoothedHeading: Double?
+        private var markerHeading: Double {
+            model.following ? (smoothedHeading ?? model.heading) : model.heading
+        }
+
+        var styleURL: URL {
+            Bundle.main.url(forResource: night ? "WZDFNight" : "WZDFDay", withExtension: "json")!
+        }
+
+        init(model: DriverModel, selectStop: @escaping (Stop) -> Void) {
+            self.model = model
+            self.selectStop = selectStop
+            night = model.isNight
+            local = model.localRoads.isActive
+            localRevision = model.localRoads.revision
+        }
+
+        func sync(_ map: MLNMapView) {
+            let newLocal = model.localRoads.isActive
+            if night != model.isNight || reload != model.mapReload || local != newLocal
+                || (newLocal && localRevision != model.localRoads.revision) {
+                night = model.isNight
+                reload = model.mapReload
+                local = newLocal
+                localRevision = model.localRoads.revision
+                destinationSource = nil
+                progressSource = nil
+                returnSource = nil
+                gapSource = nil
+                maneuverSource = nil
+                numberLabels = nil
+                if map.styleURL == styleURL { map.reloadStyle(nil) }
+                else { map.styleURL = styleURL }
+            }
+            let displayedID = model.fixedReplay.map { "fixed-" + $0.course.rawValue } ?? model.displayedRoute?.id
+            if routeID != displayedID {
+                if !visibleStops.isEmpty { map.removeAnnotations(visibleStops) }
+                visibleStops = []
+                stops = model.fixedReplay == nil ? model.displayedRoute?.stops.map(StopPin.init) ?? [] : []
+                routeID = displayedID
+                needRouteRedraw = true
+            }
+            updateGeometry(map)
+            updateBus(map)
+            updateCamera(map)
+            updateStopVisibility(map)
+        }
+
+        func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
+            if local, let map = model.localRoads.map {
+                numberLabels = WZDFRoadLayers.add(map, to: style, night: night)
+                numberLabels?.update(on: mapView, force: true)
+            }
+            destinationSource = addRouteLayers(to: style, night: night)
+            progressSource = style.source(withIdentifier: "pilot-traveled") as? MLNShapeSource
+            returnSource = style.source(withIdentifier: "pilot-rejoin") as? MLNShapeSource
+            gapSource = style.source(withIdentifier: "pilot-unverified") as? MLNShapeSource
+            maneuverSource = style.source(withIdentifier: "pilot-maneuver") as? MLNShapeSource
+            needRouteRedraw = true
+            lastProgress = -1
+            lastRecoveryPoints = []
+            lastManeuverPoint = nil
+            updateGeometry(mapView)
+        }
+
+        func mapViewDidFinishLoadingMap(_ mapView: MLNMapView) {
+            Task { model.mapStatus = .ready }
+        }
+
+        func mapViewDidFailLoadingMap(_ mapView: MLNMapView, withError error: Error) {
+            Task { model.mapStatus = .failed }
+        }
+
+        func mapView(_ mapView: MLNMapView, regionWillChangeWith reason: MLNCameraChangeReason, animated: Bool) {
+            let gestures: MLNCameraChangeReason = [.gesturePan, .gesturePinch, .gestureRotate,
+                                                  .gestureZoomIn, .gestureZoomOut, .gestureTilt,
+                                                  .gestureOneFingerZoom, .resetNorth]
+            if !reason.intersection(gestures).isEmpty {
+                model.mapMovedByDriver()
+            }
+        }
+
+        func mapViewRegionIsChanging(_ mapView: MLNMapView) {
+            rotateBus(mapView)
+            numberLabels?.update(on: mapView)
+        }
+
+        func mapView(_ mapView: MLNMapView, regionDidChangeAnimated animated: Bool) {
+            numberLabels?.update(on: mapView, force: true)
+            updateStopVisibility(mapView)
+        }
+
+        func mapView(_ mapView: MLNMapView, viewFor annotation: MLNAnnotation) -> MLNAnnotationView? {
+            if annotation is BusPin {
+                let view = (mapView.dequeueReusableAnnotationView(withIdentifier: "pilot-bus") as? BusPinView)
+                    ?? BusPinView(reuseIdentifier: "pilot-bus")
+                view.render(angle: markerHeading - mapView.direction)
+                return view
+            }
+            guard let stop = annotation as? StopPin else { return nil }
+            let view = (mapView.dequeueReusableAnnotationView(withIdentifier: "pilot-stop") as? StopPinView)
+                ?? StopPinView(reuseIdentifier: "pilot-stop")
+            view.show(stop.stop, visited: stop.stop.sequence <= lastVisits)
+            return view
+        }
+
+        func mapView(_ mapView: MLNMapView, didSelect annotation: MLNAnnotation) {
+            guard let stop = annotation as? StopPin else { return }
+            selectStop(stop.stop)
+            mapView.deselectAnnotation(stop, animated: false)
+        }
+
+        private func updateGeometry(_ map: MLNMapView) {
+            if needRouteRedraw, let destinationSource {
+                destinationSource.shape = line(model.fixedReplay?.tracker.route.path.points
+                                               ?? model.displayedRoute?.geometry ?? [])
+                if model.fixedReplay == nil, let route = model.displayedRoute {
+                    let path = RoutePath(route.geometry)
+                    let gaps = route.unverifiedIntervals(length: path.length).compactMap { line(path.slice($0)) }
+                    gapSource?.shape = gaps.isEmpty ? nil : MLNShapeCollectionFeature(shapes: gaps)
+                } else {
+                    gapSource?.shape = nil
+                }
+                needRouteRedraw = false
+            }
+            let progress = model.fixedReplay?.tracker.progress ?? model.tracker?.progress ?? 0
+            if let progressSource, abs(lastProgress - progress) > 3 || (progress == 0 && lastProgress != 0)
+                || model.tracker?.phase == .arrived && progress != lastProgress {
+                progressSource.shape = line((model.fixedReplay?.tracker.route.path ?? model.tracker?.path)?
+                    .prefix(to: progress) ?? [])
+                lastProgress = progress
+            }
+            let visits = model.tracker?.visits ?? 0
+            if lastVisits != visits {
+                lastVisits = visits
+                for pin in stops {
+                    (map.view(for: pin) as? StopPinView)?.show(pin.stop, visited: pin.stop.sequence <= visits)
+                }
+            }
+            let recoveryPoints = model.recovery?.path.points ?? []
+            if recoveryPoints != lastRecoveryPoints, let returnSource {
+                returnSource.shape = line(recoveryPoints)
+                lastRecoveryPoints = recoveryPoints
+            }
+            let maneuver = model.fixedReplay.flatMap { replay in
+                replay.tracker.next.map { replay.tracker.route.path.position(at: $0.maneuver.meters) }
+            } ?? model.nearbyManeuverPoint
+            if maneuver != lastManeuverPoint, let maneuverSource {
+                maneuverSource.shape = maneuver.map { point in
+                    let marker = MLNPointFeature()
+                    marker.coordinate = point.coordinate
+                    return marker
+                }
+                lastManeuverPoint = maneuver
+            }
+        }
+
+        private func updateBus(_ map: MLNMapView) {
+            if let position = model.displayedPosition {
+                bus.coordinate = position.coordinate
+                if !busOnMap { map.addAnnotation(bus); busOnMap = true }
+                rotateBus(map)
+            } else if busOnMap {
+                map.removeAnnotation(bus)
+                busOnMap = false
+                smoothedHeading = nil
+            }
+        }
+
+        private func rotateBus(_ map: MLNMapView) {
+            (map.view(for: bus) as? BusPinView)?.render(angle: markerHeading - map.direction)
+        }
+
+        private func updateStopVisibility(_ map: MLNMapView) {
+            let pins: [StopPin]
+            if map.zoomLevel >= 13.2 {
+                pins = stops
+            } else {
+                let next = model.tracker?.nextStop?.id
+                pins = stops.filter { $0 === stops.first || $0 === stops.last || $0.stop.id == next }
+            }
+            let old = Set(visibleStops.map { $0.stop.id })
+            let new = Set(pins.map { $0.stop.id })
+            guard old != new else { return }
+            let removed = visibleStops.filter { !new.contains($0.stop.id) }
+            let added = pins.filter { !old.contains($0.stop.id) }
+            if !removed.isEmpty { map.removeAnnotations(removed) }
+            if !added.isEmpty { map.addAnnotations(added) }
+            visibleStops = pins
+        }
+
+        private func updateCamera(_ map: MLNMapView) {
+            let pitchChanged = pitched != model.isPitched
+            pitched = model.isPitched
+            if zoomSteps != model.zoomSteps {
+                let zoom = map.zoomLevel + Double(model.zoomSteps - zoomSteps)
+                zoomSteps = model.zoomSteps
+                map.setZoomLevel(min(map.maximumZoomLevel, max(map.minimumZoomLevel, zoom)), animated: true)
+            }
+            if let replay = model.fixedReplay, let camera = replay.camera {
+                updateFixedCamera(camera, replay: replay, map: map, pitchChanged: pitchChanged)
+                return
+            }
+            if fitRequest != model.fitRequest, let route = model.displayedRoute {
+                fitRequest = model.fitRequest
+                map.setDirection(0, animated: false)
+                let camera = map.camera
+                camera.pitch = 0
+                map.setCamera(camera, animated: false)
+                let coordinates = (route.geometry + route.stops.map(\.point)).map(\.coordinate)
+                coordinates.withUnsafeBufferPointer { buffer in
+                    guard let base = buffer.baseAddress else { return }
+                    map.setVisibleCoordinates(base, count: UInt(buffer.count),
+                                              edgePadding: UIEdgeInsets(top: 136, left: 36, bottom: 235, right: 36),
+                                              animated: true)
+                }
+                return
+            }
+            if model.following, let point = model.displayedPosition,
+               lastTime != model.sample?.time || cameraRequest != model.cameraRequest || pitchChanged {
+                let oldTime = lastTime
+                lastTime = model.sample?.time
+                let first = cameraRequest != model.cameraRequest
+                cameraRequest = model.cameraRequest
+                let speed = min(45, max(0, model.sample?.speed ?? 0))
+                let nearTurn = (model.instructionDistance ?? 900) <= 105
+                let heading = cameraHeading(target: model.isTrip ? model.heading : map.direction, reset: first)
+                let lookAhead = model.isTrip && model.tracker?.matched != nil
+                    ? min(max(speed * (nearTurn ? 2.8 : 4.1), 22), nearTurn ? 65 : 110) : 0
+                let look = Point(lat: point.lat + cos(heading * .pi / 180) * lookAhead / 111_195,
+                                 lon: point.lon + sin(heading * .pi / 180) * lookAhead /
+                                     (111_195 * cos(point.lat * .pi / 180)))
+                let altitude = (nearTurn ? 292.0 : 405.0) + min(speed, 32) * (nearTurn ? 8 : 12)
+                let camera = MLNMapCamera(lookingAtCenter: look.coordinate,
+                                          altitude: model.isTrip ? altitude : 900,
+                                          pitch: pitched ? (nearTurn ? 48 : 53) : 0, heading: heading)
+                let updatePeriod = (lastTime ?? 0) - (oldTime ?? 0)
+                let duration = model.mode == .simulation ? 0.24 : min(max(updatePeriod * 0.8, 0.28), 0.7)
+                map.setCamera(camera, withDuration: first ? 0.55 : duration,
+                              animationTimingFunction: CAMediaTimingFunction(name: .easeOut),
+                              completionHandler: nil)
+            } else if pitchChanged {
+                let camera = map.camera
+                camera.pitch = pitched ? 54 : 0
+                map.setCamera(camera, animated: true)
+            }
+        }
+
+        private func updateFixedCamera(_ camera: FixedCamera, replay: FixedRouteReplay, map: MLNMapView,
+                                       pitchChanged: Bool) {
+            guard model.following else {
+                if pitchChanged {
+                    let current = map.camera
+                    current.pitch = model.isPitched ? 48 : 0
+                    map.setCamera(current, animated: true)
+                }
+                return
+            }
+            let first = cameraRequest != model.cameraRequest
+            guard first || pitchChanged || lastTime != replay.sample?.time else { return }
+            lastTime = replay.sample?.time
+            cameraRequest = model.cameraRequest
+            smoothedHeading = model.heading
+            let next = MLNMapCamera(lookingAtCenter: camera.center.coordinate, altitude: camera.altitude,
+                                    pitch: model.isPitched ? max(44, camera.pitch) : 0, heading: camera.heading)
+            map.setCamera(next, withDuration: first ? 0.6 : 0.30,
+                          animationTimingFunction: CAMediaTimingFunction(name: .easeInEaseOut),
+                          completionHandler: nil)
+        }
+
+        private func cameraHeading(target: Double, reset: Bool) -> Double {
+            guard !reset, let current = smoothedHeading else {
+                smoothedHeading = target
+                return target
+            }
+            let change = (target - current + 540).truncatingRemainder(dividingBy: 360) - 180
+            let next = (current + change * 0.46 + 360).truncatingRemainder(dividingBy: 360)
+            smoothedHeading = next
+            return next
+        }
+
+        private func line(_ points: [Point]) -> MLNPolylineFeature? {
+            guard points.count >= 2 else { return nil }
+            var coordinates = points.map(\.coordinate)
+            let count = UInt(coordinates.count)
+            return MLNPolylineFeature(coordinates: &coordinates, count: count)
+        }
+
+        private func addRouteLayers(to style: MLNStyle, night: Bool) -> MLNShapeSource {
+            let itinerary = MLNShapeSource(identifier: "pilot-itinerary", shape: nil, options: nil)
+            let traveled = MLNShapeSource(identifier: "pilot-traveled", shape: nil, options: nil)
+            let rejoin = MLNShapeSource(identifier: "pilot-rejoin", shape: nil, options: nil)
+            let unverified = MLNShapeSource(identifier: "pilot-unverified", shape: nil, options: nil)
+            [itinerary, traveled, rejoin, unverified].forEach(style.addSource)
+            let active = night ? UIColor(red: 0.45, green: 0.86, blue: 0.75, alpha: 1)
+                : UIColor(red: 0.02, green: 0.40, blue: 0.46, alpha: 1)
+            let traveledColor = UIColor(red: 0.36, green: 0.43, blue: 0.47, alpha: 1)
+            let border = night ? UIColor(red: 0.03, green: 0.15, blue: 0.18, alpha: 1) : .white
+            let roadLabels = style.layers.first {
+                $0.identifier.hasPrefix("highway-name") || $0.identifier.hasPrefix("highway_name")
+                    || $0.identifier.hasPrefix("wzdf-label-")
+            }
+            for (id, source, color, width) in [("pilot-casing", itinerary, border, 11.0),
+                                               ("pilot-line", itinerary, active, 7.5),
+                                               ("pilot-done", traveled, traveledColor, 7.0),
+                                               ("pilot-gaps", unverified, UIColor.systemPurple, 6.0),
+                                               ("pilot-alternate", rejoin, UIColor.systemOrange, 6.0)] {
+                let layer = MLNLineStyleLayer(identifier: id, source: source)
+                layer.lineColor = NSExpression(forConstantValue: color)
+                layer.lineWidth = NSExpression(forConstantValue: width)
+                if id == "pilot-alternate" || id == "pilot-gaps" {
+                    layer.lineDashPattern = NSExpression(forConstantValue: [2, 2])
+                }
+                if let labels = roadLabels {
+                    style.insertLayer(layer, below: labels)
+                } else {
+                    style.addLayer(layer)
+                }
+            }
+            let maneuver = MLNShapeSource(identifier: "pilot-maneuver", shape: nil, options: nil)
+            style.addSource(maneuver)
+            let marker = MLNCircleStyleLayer(identifier: "pilot-maneuver-marker", source: maneuver)
+            marker.circleColor = NSExpression(forConstantValue: active)
+            marker.circleRadius = NSExpression(forConstantValue: 6.0)
+            marker.circleStrokeColor = NSExpression(forConstantValue: UIColor.white)
+            marker.circleStrokeWidth = NSExpression(forConstantValue: 2.0)
+            style.addLayer(marker)
+            return itinerary
+        }
+    }
+}
+
+private extension Point {
+    var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: lat, longitude: lon) }
+}
+
+private final class BusPin: MLNPointAnnotation {}
+
+private final class StopPin: MLNPointAnnotation {
+    let stop: Stop
+    init(_ stop: Stop) {
+        self.stop = stop
+        super.init()
+        coordinate = stop.point.coordinate
+        title = stop.name
+    }
+
+    required init?(coder: NSCoder) { nil }
+}
+
+private final class StopPinView: MLNAnnotationView {
+    private let number = UILabel()
+
+    override init(reuseIdentifier: String?) {
+        super.init(reuseIdentifier: reuseIdentifier)
+        bounds = CGRect(x: 0, y: 0, width: 31, height: 31)
+        number.frame = CGRect(x: 3, y: 3, width: 25, height: 25)
+        number.font = .monospacedDigitSystemFont(ofSize: 10, weight: .bold)
+        number.textAlignment = .center
+        number.layer.cornerRadius = 12.5
+        number.layer.borderWidth = 2
+        number.layer.borderColor = UIColor.white.cgColor
+        number.clipsToBounds = true
+        addSubview(number)
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func show(_ stop: Stop, visited: Bool) {
+        number.text = String(stop.sequence)
+        number.textColor = .white
+        number.backgroundColor = visited ? .systemGray : UIColor(red: 0.03, green: 0.35, blue: 0.32, alpha: 1)
+        accessibilityLabel = "\(stop.sequence) \(stop.name)"
+    }
+}
+
+private final class BusPinView: MLNAnnotationView {
+    private let arrow = ArrowView(frame: CGRect(x: 0, y: 0, width: 48, height: 48))
+
+    override init(reuseIdentifier: String?) {
+        super.init(reuseIdentifier: reuseIdentifier)
+        bounds = arrow.bounds
+        arrow.backgroundColor = .clear
+        addSubview(arrow)
+        isEnabled = false
+        isAccessibilityElement = true
+        accessibilityLabel = "מיקום האוטובוס"
+        accessibilityIdentifier = "bus-marker"
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func render(angle: Double) {
+        arrow.transform = CGAffineTransform(rotationAngle: angle * .pi / 180)
+    }
+}
+
+private final class ArrowView: UIView {
+    override func draw(_ rect: CGRect) {
+        let halo = UIBezierPath(ovalIn: CGRect(x: 5, y: 5, width: 38, height: 38))
+        UIColor(red: 0.05, green: 0.42, blue: 0.48, alpha: 0.21).setFill()
+        halo.fill()
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: 24, y: 5))
+        path.addLine(to: CGPoint(x: 39, y: 38))
+        path.addLine(to: CGPoint(x: 24, y: 32))
+        path.addLine(to: CGPoint(x: 9, y: 38))
+        path.close()
+        path.lineJoinStyle = .round
+        path.lineWidth = 3
+        UIColor(red: 0.04, green: 0.33, blue: 0.40, alpha: 1).setFill()
+        UIColor.white.setStroke()
+        path.fill()
+        path.stroke()
+        let edge = UIBezierPath()
+        edge.move(to: CGPoint(x: 24, y: 13))
+        edge.addLine(to: CGPoint(x: 34, y: 33))
+        edge.addLine(to: CGPoint(x: 24, y: 29))
+        edge.close()
+        UIColor(red: 0.33, green: 0.84, blue: 0.76, alpha: 1).setFill()
+        edge.fill()
+    }
+}
