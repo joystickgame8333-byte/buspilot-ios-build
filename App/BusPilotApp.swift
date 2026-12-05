@@ -21,13 +21,19 @@ struct DriverScreen: View {
     @State private var panel: Panel?
     @State private var selectedStop: Stop?
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var drivingLayout: Bool {
+        if let replay = model.fixedReplay { return replay.tracker.phase != .arrived }
+        return model.isTrip && model.tracker?.phase != .arrived
+    }
 
     var body: some View {
         ZStack {
             DriverMap(model: model) { selectedStop = $0 }
                 .ignoresSafeArea()
                 .accessibilityIdentifier("driver-map")
-            VStack(spacing: 12) {
+            VStack(spacing: drivingLayout ? 6 : 12) {
                 header
                 Spacer()
                 if model.mapStatus == .failed { mapError }
@@ -61,6 +67,7 @@ struct DriverScreen: View {
             .padding(.top, 8)
             .padding(.bottom, 7)
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.26), value: drivingLayout)
         .preferredColorScheme(model.isNight ? .dark : .light)
         .sheet(item: $panel) { item in
             NavigationStack {
@@ -205,33 +212,27 @@ struct DriverScreen: View {
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 18, weight: .semibold))
-                        .frame(width: 48, height: 48)
+                        .frame(width: 44, height: 44)
                         .background(.regularMaterial, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("תצוגת המפה")
+                .accessibilityValue(model.mapStatus == .ready ? "המפה נטענה" : "המפה בטעינה")
                 .accessibilityIdentifier("map-display")
-                roundButton(model.mode != .preview
-                            ? (model.following ? "location.fill" : "location")
-                            : "arrow.up.left.and.arrow.down.right",
-                            label: model.mode == .preview ? "הצגת המסלול המלא" : "מעקב אחר המיקום", id: "recenter") {
-                    if model.mode == .preview { model.showRoute() }
-                    else { model.recenter() }
+                if !drivingLayout || !model.following {
+                    roundButton(model.mode != .preview
+                                ? (model.following ? "location.fill" : "location")
+                                : "arrow.up.left.and.arrow.down.right",
+                                label: model.mode == .preview ? "הצגת המסלול המלא" : "מעקב אחר המיקום", id: "recenter") {
+                        if model.mode == .preview { model.showRoute() }
+                        else { model.recenter() }
+                    }
+                    .accessibilityValue(model.following ? "במעקב" : "תצוגה חופשית")
+                    .transition(.opacity)
                 }
-                .accessibilityValue(model.following ? "במעקב" : "תצוגה חופשית")
             }
             Spacer()
-            if model.isTrip {
-                VStack(spacing: 8) {
-                    roundButton(model.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                                label: model.isMuted ? "הפעלת קול" : "השתקת קול", id: "mute-voice") {
-                        model.isMuted.toggle()
-                    }
-                    SpeedDial(speed: model.speedKPH)
-                }
-            } else {
-                SpeedDial(speed: model.speedKPH)
-            }
+            SpeedDial(speed: model.speedKPH)
         }
     }
 
@@ -239,15 +240,21 @@ struct DriverScreen: View {
     private var footer: some View {
         if let replay = model.fixedReplay {
             HStack {
-                Button(model.fixedPaused ? "המשך" : "השהיה", systemImage: model.fixedPaused ? "play.fill" : "pause.fill") {
-                    model.fixedPaused.toggle()
+                Menu {
+                    Button(model.fixedPaused ? "המשך" : "השהיה", systemImage: model.fixedPaused ? "play.fill" : "pause.fill") {
+                        model.fixedPaused.toggle()
+                    }
+                    .accessibilityIdentifier("pause-fixed-replay")
+                    if replay.canArmBranch {
+                        Button("בדיקת סטייה", systemImage: "arrow.triangle.branch") { model.armFixedDeviation() }
+                            .accessibilityIdentifier("fixed-deviation")
+                    }
+                } label: {
+                    Label("סימולציה", systemImage: "ellipsis.circle")
+                        .frame(minHeight: 32)
                 }
-                .accessibilityIdentifier("pause-fixed-replay")
+                .accessibilityIdentifier("fixed-replay-options")
                 Spacer()
-                if replay.canArmBranch {
-                    Button("בדיקת סטייה", systemImage: "arrow.triangle.branch") { model.armFixedDeviation() }
-                        .accessibilityIdentifier("fixed-deviation")
-                }
                 Button("סיום", systemImage: "stop.fill") { model.showBrowse() }
                     .accessibilityIdentifier("close-fixed-replay")
             }
@@ -285,7 +292,7 @@ struct DriverScreen: View {
             .padding(15)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
         }
-        HStack {
+        if !drivingLayout { HStack {
             Button { panel = .sources } label: {
                 Text("מפת WZDF מקומית")
                     .font(.caption2.weight(.medium))
@@ -318,6 +325,7 @@ struct DriverScreen: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private var mapError: some View {

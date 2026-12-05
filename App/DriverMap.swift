@@ -63,6 +63,7 @@ struct DriverMap: UIViewRepresentable {
         private var zoomSteps = 0
         private var numberLabels: WZDFNumberLabels?
         private var smoothedHeading: Double?
+        private var drivingFrame: DriveCamera?
         private var markerHeading: Double {
             model.following ? (smoothedHeading ?? model.heading) : model.heading
         }
@@ -261,10 +262,22 @@ struct DriverMap: UIViewRepresentable {
                 zoomSteps = model.zoomSteps
                 map.setZoomLevel(min(map.maximumZoomLevel, max(map.minimumZoomLevel, zoom)), animated: true)
             }
-            if let replay = model.fixedReplay, let camera = replay.camera {
-                updateFixedCamera(camera, replay: replay, map: map, pitchChanged: pitchChanged)
+            if let replay = model.fixedReplay {
+                if let fix = replay.sample, let match = replay.tracker.match {
+                    followDrive(map, point: match.point, fix: fix, course: match.bearing,
+                                path: replay.tracker.route.path, progress: replay.tracker.progress,
+                                remaining: replay.tracker.next?.remaining, pitchChanged: pitchChanged)
+                }
                 return
             }
+            if model.isTrip, let fix = model.sample, let point = model.displayedPosition {
+                followDrive(map, point: point, fix: fix, course: model.heading,
+                            path: model.tracker?.matched == nil ? nil : model.cameraPath,
+                            progress: model.cameraProgress, remaining: model.instructionDistance,
+                            pitchChanged: pitchChanged)
+                return
+            }
+            drivingFrame = nil
             if fitRequest != model.fitRequest, let route = model.displayedRoute {
                 fitRequest = model.fitRequest
                 map.setDirection(0, animated: false)
@@ -282,25 +295,13 @@ struct DriverMap: UIViewRepresentable {
             }
             if model.following, let point = model.displayedPosition,
                lastTime != model.sample?.time || cameraRequest != model.cameraRequest || pitchChanged {
-                let oldTime = lastTime
                 lastTime = model.sample?.time
                 let first = cameraRequest != model.cameraRequest
                 cameraRequest = model.cameraRequest
-                let speed = min(45, max(0, model.sample?.speed ?? 0))
-                let nearTurn = (model.instructionDistance ?? 900) <= 105
-                let heading = cameraHeading(target: model.isTrip ? model.heading : map.direction, reset: first)
-                let lookAhead = model.isTrip && model.tracker?.matched != nil
-                    ? min(max(speed * (nearTurn ? 2.8 : 4.1), 22), nearTurn ? 65 : 110) : 0
-                let look = Point(lat: point.lat + cos(heading * .pi / 180) * lookAhead / 111_195,
-                                 lon: point.lon + sin(heading * .pi / 180) * lookAhead /
-                                     (111_195 * cos(point.lat * .pi / 180)))
-                let altitude = (nearTurn ? 292.0 : 405.0) + min(speed, 32) * (nearTurn ? 8 : 12)
-                let camera = MLNMapCamera(lookingAtCenter: look.coordinate,
-                                          altitude: model.isTrip ? altitude : 900,
-                                          pitch: pitched ? (nearTurn ? 48 : 53) : 0, heading: heading)
-                let updatePeriod = (lastTime ?? 0) - (oldTime ?? 0)
-                let duration = model.mode == .simulation ? 0.24 : min(max(updatePeriod * 0.8, 0.28), 0.7)
-                map.setCamera(camera, withDuration: first ? 0.55 : duration,
+                smoothedHeading = nil
+                let camera = MLNMapCamera(lookingAtCenter: point.coordinate, altitude: 900,
+                                          pitch: pitched ? 53 : 0, heading: map.direction)
+                map.setCamera(camera, withDuration: first ? 0.55 : 0.36,
                               animationTimingFunction: CAMediaTimingFunction(name: .easeOut),
                               completionHandler: nil)
             } else if pitchChanged {
@@ -310,8 +311,8 @@ struct DriverMap: UIViewRepresentable {
             }
         }
 
-        private func updateFixedCamera(_ camera: FixedCamera, replay: FixedRouteReplay, map: MLNMapView,
-                                       pitchChanged: Bool) {
+        private func followDrive(_ map: MLNMapView, point: Point, fix: LocationSample, course: Double,
+                                 path: RoutePath?, progress: Double, remaining: Double?, pitchChanged: Bool) {
             guard model.following else {
                 if pitchChanged {
                     let current = map.camera
@@ -321,26 +322,22 @@ struct DriverMap: UIViewRepresentable {
                 return
             }
             let first = cameraRequest != model.cameraRequest
-            guard first || pitchChanged || lastTime != replay.sample?.time else { return }
-            lastTime = replay.sample?.time
+            guard first || pitchChanged || lastTime != fix.time else { return }
+            let dt = model.fixedReplay != nil ? 0.35 : min(0.45, max(0.16, fix.time - (lastTime ?? fix.time)))
+            lastTime = fix.time
             cameraRequest = model.cameraRequest
             smoothedHeading = model.heading
-            let next = MLNMapCamera(lookingAtCenter: camera.center.coordinate, altitude: camera.altitude,
-                                    pitch: model.isPitched ? max(44, camera.pitch) : 0, heading: camera.heading)
-            map.setCamera(next, withDuration: first ? 0.6 : 0.30,
-                          animationTimingFunction: CAMediaTimingFunction(name: .easeInEaseOut),
+            let camera = DriveCamera(course: course, path: path, progress: progress, speed: fix.speed,
+                                     remaining: remaining, pitched: pitched, elapsed: dt,
+                                     previous: first ? nil : drivingFrame)
+            drivingFrame = camera
+            let next = MLNMapCamera(lookingAtCenter: point.coordinate, altitude: camera.altitude,
+                                    pitch: camera.pitch, heading: camera.heading)
+            let inset = map.bounds.height * CGFloat((DriveCamera.markerFraction - 0.5) * 2)
+            map.setCamera(next, withDuration: first ? 0.55 : dt * 0.83,
+                          animationTimingFunction: CAMediaTimingFunction(name: first ? .easeInEaseOut : .linear),
+                          edgePadding: UIEdgeInsets(top: inset, left: 0, bottom: 0, right: 0),
                           completionHandler: nil)
-        }
-
-        private func cameraHeading(target: Double, reset: Bool) -> Double {
-            guard !reset, let current = smoothedHeading else {
-                smoothedHeading = target
-                return target
-            }
-            let change = (target - current + 540).truncatingRemainder(dividingBy: 360) - 180
-            let next = (current + change * 0.46 + 360).truncatingRemainder(dividingBy: 360)
-            smoothedHeading = next
-            return next
         }
 
         private func line(_ points: [Point]) -> MLNPolylineFeature? {
@@ -356,9 +353,9 @@ struct DriverMap: UIViewRepresentable {
             let rejoin = MLNShapeSource(identifier: "pilot-rejoin", shape: nil, options: nil)
             let unverified = MLNShapeSource(identifier: "pilot-unverified", shape: nil, options: nil)
             [itinerary, traveled, rejoin, unverified].forEach(style.addSource)
-            let active = night ? UIColor(red: 0.45, green: 0.86, blue: 0.75, alpha: 1)
-                : UIColor(red: 0.02, green: 0.40, blue: 0.46, alpha: 1)
-            let traveledColor = UIColor(red: 0.36, green: 0.43, blue: 0.47, alpha: 1)
+            let active = night ? UIColor(red: 0.74, green: 0.60, blue: 1.0, alpha: 1)
+                : UIColor(red: 0.39, green: 0.21, blue: 0.82, alpha: 1)
+            let traveledColor = UIColor(red: 0.47, green: 0.43, blue: 0.57, alpha: 1)
             let border = night ? UIColor(red: 0.03, green: 0.15, blue: 0.18, alpha: 1) : .white
             let roadLabels = style.layers.first {
                 $0.identifier.hasPrefix("highway-name") || $0.identifier.hasPrefix("highway_name")
@@ -367,11 +364,14 @@ struct DriverMap: UIViewRepresentable {
             for (id, source, color, width) in [("pilot-casing", itinerary, border, 11.0),
                                                ("pilot-line", itinerary, active, 7.5),
                                                ("pilot-done", traveled, traveledColor, 7.0),
-                                               ("pilot-gaps", unverified, UIColor.systemPurple, 6.0),
+                                               ("pilot-gaps", unverified, UIColor.systemPink, 5.0),
                                                ("pilot-alternate", rejoin, UIColor.systemOrange, 6.0)] {
                 let layer = MLNLineStyleLayer(identifier: id, source: source)
                 layer.lineColor = NSExpression(forConstantValue: color)
-                layer.lineWidth = NSExpression(forConstantValue: width)
+                layer.lineWidth = NSExpression(forMLNInterpolating: .zoomLevelVariable, curveType: .linear,
+                                              parameters: nil,
+                                              stops: NSExpression(forConstantValue: [9: width * 0.47, 13: width * 0.68,
+                                                                                      16: width, 19: width * 1.38]))
                 if id == "pilot-alternate" || id == "pilot-gaps" {
                     layer.lineDashPattern = NSExpression(forConstantValue: [2, 2])
                 }
@@ -474,16 +474,20 @@ private final class ArrowView: UIView {
         path.close()
         path.lineJoinStyle = .round
         path.lineWidth = 3
-        UIColor(red: 0.04, green: 0.33, blue: 0.40, alpha: 1).setFill()
+        let context = UIGraphicsGetCurrentContext()
+        context?.saveGState()
+        context?.setShadow(offset: CGSize(width: 0, height: 2), blur: 5, color: UIColor.black.withAlphaComponent(0.45).cgColor)
+        UIColor(red: 0.30, green: 0.10, blue: 0.74, alpha: 1).setFill()
         UIColor.white.setStroke()
         path.fill()
+        context?.restoreGState()
         path.stroke()
         let edge = UIBezierPath()
         edge.move(to: CGPoint(x: 24, y: 13))
         edge.addLine(to: CGPoint(x: 34, y: 33))
         edge.addLine(to: CGPoint(x: 24, y: 29))
         edge.close()
-        UIColor(red: 0.33, green: 0.84, blue: 0.76, alpha: 1).setFill()
+        UIColor(red: 0.78, green: 0.66, blue: 1.0, alpha: 1).setFill()
         edge.fill()
     }
 }

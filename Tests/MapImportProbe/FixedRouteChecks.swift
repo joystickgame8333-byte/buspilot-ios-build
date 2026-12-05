@@ -41,6 +41,13 @@ func verifyFixedTrackerControls() throws {
     let flat = FixedCamera(path: route.path, at: 45, speed: 17, remaining: 30, pitched: false, previous: nil)
     require(far.altitude > near.altitude && far.pitch > near.pitch && flat.pitch == 0,
             "Camera must zoom progressively for a maneuver and support 2D")
+    let cruise = DriveCamera(course: 359, path: nil, progress: 0, speed: 22,
+                            remaining: nil, pitched: true, elapsed: 0.25, previous: nil)
+    let corner = DriveCamera(course: 2, path: nil, progress: 0, speed: 12,
+                            remaining: 25, pitched: true, elapsed: 0.25, previous: cruise)
+    require(angularDifference(cruise.heading, corner.heading) < 3 && corner.altitude < cruise.altitude
+            && corner.pitch < cruise.pitch && DriveCamera.markerFraction == 0.70,
+            "Drive framing must take the short turn across north and smoothly zoom into a maneuver")
     print("PASS fixed route controls: parallel drift, grade separation, ambiguity, reacquisition and camera")
 }
 
@@ -74,12 +81,21 @@ func verifyFixedLocalReplay(_ map: WZDFRoadMap, routeURL: URL) throws {
         var tracked = 0
         var steps = 0
         var maxProgressError = 0.0
+        var camera: DriveCamera?
         for i in 0..<500 {
             let traveledBefore = replay.traveled
             replay.tick(pitched: true)
             steps = i + 1
             if replay.tracker.phase == .offRoute { sawDeviation = true }
             if replay.tracker.phase == .tracking {
+                let next = DriveCamera(course: replay.tracker.match?.bearing ?? 0, path: path,
+                                       progress: replay.tracker.progress, speed: replay.sample?.speed ?? 0,
+                                       remaining: replay.tracker.next?.remaining, pitched: true, elapsed: 0.35, previous: camera)
+                require((185...775).contains(next.altitude) && (40...58).contains(next.pitch), "Camera framing left bounds")
+                if let camera {
+                    require(angularDifference(next.heading, camera.heading) <= 41, "Camera jumped between replay samples")
+                }
+                camera = next
                 if sawDeviation { sawRecovery = true }
                 if replay.branchDistance == 0 {
                     tracked += 1

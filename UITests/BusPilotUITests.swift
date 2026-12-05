@@ -16,11 +16,12 @@ final class BusPilotUITests: XCTestCase {
         app.buttons["fixed-course-roundabout"].tap()
         XCTAssertTrue(app.staticTexts["fixed-maneuver-distance"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["fixed-match-status"].label.contains("על המסלול"))
-        XCTAssertTrue(app.buttons["fixed-deviation"].exists)
+        XCTAssertTrue(app.buttons["fixed-replay-options"].exists)
         capture(app, name: "13-fixed-route-synthetic-day")
         chooseMapControl(in: app, title: "תצוגה דו־ממדית")
         chooseMapControl(in: app, title: "תצוגת לילה")
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "המפה נטענה"), object: source)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "המפה נטענה"),
+                                               object: app.buttons["map-display"])
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
         capture(app, name: "14-fixed-route-synthetic-night")
         app.buttons["close-fixed-replay"].tap()
@@ -97,7 +98,8 @@ final class BusPilotUITests: XCTestCase {
         chooseMapControl(in: app, title: "תצוגה דו־ממדית")
         chooseMapControl(in: app, title: "תצוגה תלת־ממדית")
         chooseMapControl(in: app, title: "תצוגת לילה")
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "המפה נטענה"), object: source)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "המפה נטענה"),
+                                               object: app.buttons["map-display"])
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
         capture(app, name: "12-wzdf-synthetic-route-night")
     }
@@ -137,6 +139,7 @@ final class BusPilotUITests: XCTestCase {
         app.buttons["show-route-28085"].tap()
         app.buttons["start-options"].tap()
         app.buttons["start-simulation"].tap()
+        openTripOptions(in: app)
         let source = app.descendants(matching: .any)["guidance-voice-source"].firstMatch
         XCTAssertTrue(source.waitForExistence(timeout: 10))
         XCTAssertTrue(source.label.contains("iOS"))
@@ -210,19 +213,20 @@ final class BusPilotUITests: XCTestCase {
         XCTAssertTrue(simulation.exists)
         simulation.tap()
         XCTAssertTrue(app.staticTexts["simulation-status"].waitForExistence(timeout: 10))
-        let progress = app.descendants(matching: .any)["visited-progress"].firstMatch
-        XCTAssertTrue(progress.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["end-trip"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["visited-progress"].firstMatch.exists)
         let recenter = app.buttons["recenter"]
-        XCTAssertEqual(recenter.value as? String, "במעקב")
+        XCTAssertFalse(recenter.exists)
         let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.43))
         let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.56))
         from.press(forDuration: 0.06, thenDragTo: to)
         let loose = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "תצוגה חופשית"), object: recenter)
         XCTAssertEqual(XCTWaiter.wait(for: [loose], timeout: 8), .completed)
         recenter.tap()
-        XCTAssertEqual(recenter.value as? String, "במעקב")
+        XCTAssertTrue(recenter.waitForNonExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["roundabout-exit"].waitForExistence(timeout: 8))
         capture(app, name: "04-simulation")
+        openTripOptions(in: app)
         app.buttons["simulate-deviation"].tap()
         XCTAssertTrue(app.staticTexts["חרגת ממסלול הקו"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.descendants(matching: .any)["simulation-recovered"].firstMatch.waitForExistence(timeout: 20))
@@ -231,7 +235,8 @@ final class BusPilotUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [spoken], timeout: 10), .completed)
         pauseLegacyReplay(in: app)
         chooseMapControl(in: app, title: "תצוגת לילה")
-        let nightMapReady = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "המפה נטענה"), object: mapSource)
+        let nightMapReady = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "המפה נטענה"),
+                                                       object: app.buttons["map-display"])
         XCTAssertEqual(XCTWaiter.wait(for: [nightMapReady], timeout: 20), .completed)
         capture(app, name: "05-night")
     }
@@ -250,6 +255,7 @@ final class BusPilotUITests: XCTestCase {
         recoveryButton.tap()
         XCTAssertTrue(app.staticTexts["recovery-route"].waitForExistence(timeout: 20))
         capture(app, name: "06-valhalla-recovery")
+        openTripOptions(in: app)
         let rateButton = app.buttons["simulation-rate"]
         XCTAssertTrue(rateButton.waitForExistence(timeout: 10))
         rateButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -283,10 +289,18 @@ final class BusPilotUITests: XCTestCase {
     }
 
     private func pauseLegacyReplay(in app: XCUIApplication) {
+        openTripOptions(in: app)
         let pause = app.buttons["pause-legacy-replay-for-ui-test"]
         XCTAssertTrue(pause.waitForExistence(timeout: 5))
         pause.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["pause-legacy-replay-for-ui-test"].label.contains("המשך"))
+        app.buttons["trip-options"].tap()
+    }
+
+    private func openTripOptions(in app: XCUIApplication) {
+        let button = app.buttons["trip-options"]
+        XCTAssertTrue(button.waitForExistence(timeout: 7))
+        if button.label == "פרטי הנסיעה" { button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
     }
 
     private func capture(_ app: XCUIApplication, name: String) {

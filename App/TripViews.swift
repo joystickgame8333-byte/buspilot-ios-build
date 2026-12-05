@@ -6,9 +6,9 @@ struct ManeuverCard: View {
     var body: some View {
         HStack(alignment: .center, spacing: 13) {
             Image(systemName: symbol)
-                .font(.system(size: 29, weight: .semibold))
-                .foregroundStyle(Palette.mint)
-                .frame(width: 55, height: 57)
+                .font(.system(size: 28, weight: .bold))
+                .foregroundStyle(Color(red: 0.83, green: 0.75, blue: 1))
+                .frame(width: 50, height: 52)
                 .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
                 .environment(\.layoutDirection, .leftToRight)
                 .accessibilityHidden(true)
@@ -19,7 +19,7 @@ struct ManeuverCard: View {
                 }
                 Text(headline)
                     .font(.system(model.nextInstruction == nil ? .headline : .subheadline, weight: .bold))
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(2)
                     .accessibilityIdentifier("maneuver-text")
                 if let exit = model.nextInstruction?.roundaboutExit {
                     Text("יציאה \(exit)")
@@ -44,7 +44,7 @@ struct ManeuverCard: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(14)
+        .padding(11)
         .foregroundStyle(.white)
         .background(Palette.ink, in: RoundedRectangle(cornerRadius: 24))
     }
@@ -121,34 +121,43 @@ private struct LaneStrip: View {
 struct TripFooter: View {
     @Bindable var model: DriverModel
     @Environment(\.colorScheme) private var colorScheme
+    @State private var expanded = false
     let stations: () -> Void
     let close: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
                 Button(action: stations) {
                     Image(systemName: "bus.fill").font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
+                        .frame(width: 36, height: 44)
                         .background(Palette.teal, in: RoundedRectangle(cornerRadius: 12))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("רשימת תחנות")
                 .accessibilityIdentifier("stations")
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(model.tracker?.nextStop == nil ? "סוף המסלול" : "התחנה הבאה")
-                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 1) {
                     if let stop = model.tracker?.nextStop {
-                        Text(stop.name).font(.headline).lineLimit(2)
+                        Text(stop.name).font(.subheadline.weight(.bold)).lineLimit(1)
                         if let tracker = model.tracker {
                             Text("#\(stop.code) · \(metric(max(0, stop.meters - tracker.progress)))")
                                 .font(.caption.weight(.medium)).monospacedDigit()
                                 .accessibilityIdentifier("next-stop")
                         }
-                    }
+                    } else { Text("סוף המסלול").font(.subheadline.weight(.bold)) }
                 }
                 Spacer(minLength: 2)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+                } label: {
+                    Image(systemName: expanded ? "chevron.down" : "ellipsis")
+                        .font(.title3.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(expanded ? "סגירת פרטי הנסיעה" : "פרטי הנסיעה")
+                .accessibilityIdentifier("trip-options")
                 Button(action: close) {
                     Image(systemName: "stop.fill").font(.headline)
                         .foregroundStyle(.red)
@@ -159,6 +168,20 @@ struct TripFooter: View {
                 .accessibilityLabel("סיום הנסיעה")
                 .accessibilityIdentifier("end-trip")
             }
+            if expanded {
+                details
+                    .transition(.opacity)
+            }
+        }
+        .padding(8)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 19))
+        .onChange(of: model.tracker?.phase) { _, phase in
+            if phase == .arrived { withAnimation(.easeInOut(duration: 0.2)) { expanded = true } }
+        }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 8) {
             if let tracker = model.tracker {
                 ProgressView(value: tracker.progress, total: max(tracker.path.length, 1))
                     .tint(Palette.teal)
@@ -180,6 +203,12 @@ struct TripFooter: View {
                     .accessibilityLabel(source)
                     .accessibilityIdentifier("guidance-voice-source")
             }
+            Button(model.isMuted ? "הפעלת קול" : "השתקת קול",
+                   systemImage: model.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill") {
+                model.isMuted.toggle()
+            }
+            .font(.caption)
+            .accessibilityIdentifier("mute-voice")
             if model.mode == .simulation {
                 HStack(spacing: 10) {
                     Menu {
@@ -219,8 +248,6 @@ struct TripFooter: View {
                 #endif
             }
         }
-        .padding(13)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
     }
 }
 

@@ -114,7 +114,8 @@ enum WZDFRoadLayers {
         var registered: [String: String] = [:]
         var placements: [String: [CachePoint]] = [:]
         let candidates = roads.compactMap { road -> LabelCandidate? in
-            guard let name = road.name, let (point, length) = labelAnchor(road.vertices), length >= 140 else { return nil }
+            guard let name = road.name, let (point, length) = labelAnchor(road.vertices),
+                  length >= (road.number == nil ? 240 : 170) else { return nil }
             return LabelCandidate(number: road.number, name: name, point: point, length: length)
         }.sorted { $0.priority < $1.priority }
         for candidate in candidates {
@@ -124,7 +125,7 @@ enum WZDFRoadLayers {
             let label = number ?? name
             let key = (number == nil ? "street:" : "number:") + label
                 .replacingOccurrences(of: "׳", with: "'").replacingOccurrences(of: "״", with: "\"")
-            let spacing = number == nil ? 3_200.0 : 1_700.0
+            let spacing = number == nil ? 4_400.0 : 2_400.0
             guard !(placements[key] ?? []).contains(where: {
                 hypot(Double($0.latMicro - point.latMicro), Double($0.lonMicro - point.lonMicro) * 0.85) < spacing
             }) else { continue }
@@ -145,7 +146,7 @@ enum WZDFRoadLayers {
             else { streetPins.append(feature) }
         }
         var numberSource: MLNShapeSource?
-        for (id, pins, zoom) in [("numbers", [MLNPointFeature](), Float(9.5)), ("streets", streetPins, Float(13))] {
+        for (id, pins, zoom) in [("numbers", [MLNPointFeature](), Float(10.5)), ("streets", streetPins, Float(14))] {
             let source = MLNShapeSource(identifier: "wzdf-label-source-\(id)",
                                         shape: MLNShapeCollectionFeature(shapes: pins), options: nil)
             style.addSource(source)
@@ -243,7 +244,7 @@ final class WZDFNumberLabels {
         let inset = map.bounds.insetBy(dx: 14, dy: 48)
         let center = CGPoint(x: inset.midX, y: inset.midY)
         var selections: [String: (Int, CGFloat)] = [:]
-        if map.zoomLevel >= 9.5, !inset.isEmpty {
+        if map.zoomLevel >= 10.5, !inset.isEmpty {
             for (index, entry) in entries.enumerated() {
                 let point = map.convert(entry.feature.coordinate, toPointTo: map)
                 guard inset.contains(point) else { continue }

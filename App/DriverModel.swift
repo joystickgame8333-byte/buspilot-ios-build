@@ -127,6 +127,8 @@ final class DriverModel {
     var instructionDistance: Double? {
         nextInstruction.map { max(0, $0.meters - (recovery == nil ? tracker?.progress ?? 0 : recoveryAlong)) }
     }
+    var cameraPath: RoutePath? { recovery?.path ?? tracker?.path }
+    var cameraProgress: Double { recovery == nil ? tracker?.progress ?? 0 : recoveryAlong }
     var nearbyManeuverPoint: Point? {
         guard let maneuver = nextInstruction, let distance = instructionDistance, distance <= 350 else { return nil }
         return (recovery?.path ?? tracker?.path)?.position(at: maneuver.meters)
