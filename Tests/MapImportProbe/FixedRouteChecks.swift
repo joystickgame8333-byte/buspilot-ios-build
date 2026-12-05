@@ -54,6 +54,10 @@ func verifyFixedTrackerControls() throws {
 func verifyFixedLocalReplay(_ map: WZDFRoadMap, routeURL: URL) throws {
     let official = try JSONDecoder().decode(BusRoute.self, from: Data(contentsOf: routeURL))
     let reference = RoutePath(official.geometry)
+    let aligned = OfficialRoadMatch.build(official, map: map)
+    require(aligned.points != reference.points && abs(aligned.length-reference.length) < 0.01,
+            "Connected original road edges must refine the full trip without shifting its stop distances")
+    print("REAL aligned vertices=\(aligned.points.count) original=\(reference.points.count)")
     for course in FixedCourse.allCases {
         var replay = try FixedRouteReplay(course: course, map: map, official: official)
         let path = replay.tracker.route.path

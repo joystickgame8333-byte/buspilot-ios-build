@@ -270,17 +270,26 @@ final class BusPilotUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["simulation-recovered"].firstMatch.waitForExistence(timeout: 30))
     }
 
-    func testVerifiedLaneApproach() {
-        continueAfterFailure = false
+    func testOfficialHighwayExit() {
         let app = XCUIApplication()
         app.launch()
         app.buttons["open-search"].tap()
         app.buttons["show-route-28085"].tap()
         app.buttons["start-options"].tap()
-        let start = app.buttons["start-lane-simulation"]
-        if !start.isHittable { app.scrollViews.firstMatch.swipeUp() }
-        XCTAssertTrue(start.waitForExistence(timeout: 10))
-        start.tap()
+        let exit = app.buttons["start-highway-exit"]
+        if !exit.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        exit.tap()
+        let label = app.staticTexts["maneuver-text"]
+        XCTAssertTrue(label.waitForExistence(timeout: 10))
+        XCTAssertTrue(label.label.contains("יציאה"))
+        capture(app, name: "15-official-highway-exit")
+    }
+
+    func testVerifiedLaneApproach() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        app.buttons["direct-jerusalem-lanes"].tap()
         let recommended = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@ AND value == %@", "נתיב 4 משמאל", "מומלץ")).firstMatch
         XCTAssertTrue(recommended.waitForExistence(timeout: 8))

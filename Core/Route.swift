@@ -26,7 +26,7 @@ struct Maneuver: Codable, Identifiable, Sendable {
 
     var displayInstruction: String { hebrewOnly(instruction) }
     var compactInstruction: String {
-        if roundaboutExit != nil { return "צא מהכיכר" }
+        if type == 26 { return "היכנס לכיכר" }
         let text = displayInstruction
         if let stop = text.firstIndex(of: ".") { return String(text[..<stop]) }
         return text

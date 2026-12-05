@@ -128,3 +128,79 @@ struct FixedRouteReplay {
         }
     }
 }
+
+// Index the official trip by location, then accept only unambiguous, connected directed edges.
+enum OfficialRoadMatch {
+    private struct Node: Hashable { let tile: Int; let index: Int }
+    private struct Edge {
+        let start: Node
+        let end: Node
+        let low: Double
+        let high: Double
+        let points: [Point]
+    }
+
+    static func build(_ official: BusRoute, map: WZDFRoadMap) -> RoutePath {
+        let reference = RoutePath(official.geometry)
+        var grid: [Int: [Double]] = [:]
+        func cell(_ lat: Int, _ lon: Int) -> Int { lat * 1_000_000 + lon }
+        for m in stride(from: 0.0, through: reference.length, by: 10) {
+            let point = reference.position(at: m)
+            grid[cell(Int(point.lat * 2000), Int(point.lon * 2000)), default: []].append(m)
+        }
+        func anchor(_ point: Point) -> RouteProjection? {
+            let lat = Int(point.lat * 2000), lon = Int(point.lon * 2000)
+            var nearby = [Double]()
+            for y in (lat-1)...(lat+1) {
+                for x in (lon-1)...(lon+1) { nearby += grid[cell(y,x)] ?? [] }
+            }
+            guard let low = nearby.min(), let high = nearby.max(), high-low < 450,
+                  let p = reference.project(point, from: low-12, to: high+12), p.offset <= 7
+            else { return nil }
+            return p
+        }
+        var edges: [Edge] = []
+        for road in map.roads {
+            guard let t = road.topology, let first = road.vertices.first, let last = road.vertices.last,
+                  let a = anchor(Point(lat: first.lat, lon: first.lon)),
+                  let b = anchor(Point(lat: last.lat, lon: last.lon)) else { continue }
+            let forward = a.meters < b.meters
+            guard forward ? t.forward : t.backward else { continue }
+            let points = road.vertices.map { Point(lat: $0.lat, lon: $0.lon) }
+            let length = RoutePath(points).length
+            let span = abs(b.meters-a.meters)
+            guard span > 3, abs(length-span) < max(4, span*0.07) else { continue }
+            edges.append(Edge(start: Node(tile: t.key.tile, index: forward ? t.fromIndex : t.toIndex),
+                              end: Node(tile: t.key.tile, index: forward ? t.toIndex : t.fromIndex),
+                              low: min(a.meters,b.meters), high: max(a.meters,b.meters),
+                              points: forward ? points : Array(points.reversed())))
+        }
+        edges.sort { $0.low < $1.low }
+        var unique: [Edge] = []
+        var farthest = -Double.infinity
+        for (i,e) in edges.enumerated() {
+            let overlapBefore = farthest > e.low+1
+            let overlapAfter = i+1 < edges.count && edges[i+1].low < e.high-1
+            farthest = max(farthest,e.high)
+            if !overlapBefore && !overlapAfter { unique.append(e) }
+        }
+        var result = reference
+        var chain: [Edge] = []
+        func apply() {
+            guard chain.count >= 2, let first = chain.first, let last = chain.last,
+                  first.low > 2, last.high < reference.length-2 else { return }
+            let points = first.points + chain.dropFirst().flatMap { Array($0.points.dropFirst()) }
+            let band = max(0,first.low-10)...min(reference.length,last.high+10)
+            if let path = result.aligned(to: RoutePath(points), within: band) { result = path }
+        }
+        for e in unique {
+            if let previous = chain.last, previous.end != e.start || previous.points.last != e.points.first {
+                apply()
+                chain.removeAll(keepingCapacity: true)
+            }
+            chain.append(e)
+        }
+        apply()
+        return result
+    }
+}

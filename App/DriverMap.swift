@@ -100,7 +100,7 @@ struct DriverMap: UIViewRepresentable {
                 if map.styleURL == styleURL { map.reloadStyle(nil) }
                 else { map.styleURL = styleURL }
             }
-            let displayedID = model.fixedReplay.map { "fixed-" + $0.course.rawValue } ?? model.displayedRoute?.id
+            let displayedID = model.fixedReplay.map { "fixed-" + $0.course.rawValue } ?? model.displayedRoute.map { $0.id + (model.isTrip ? "-trip" : "-preview") }
             if routeID != displayedID {
                 if !visibleStops.isEmpty { map.removeAnnotations(visibleStops) }
                 visibleStops = []
@@ -189,7 +189,7 @@ struct DriverMap: UIViewRepresentable {
                     destinationSource.shape = line(replay.tracker.route.path.points)
                     gapSource?.shape = nil
                 } else if let route = model.displayedRoute {
-                    let path = RoutePath(route.geometry)
+                    let path = model.tracker?.path ?? RoutePath(route.geometry)
                     let bands = route.sections.map { $0.start...$0.end }
                     destinationSource.shape = traces(path, within: bands, upTo: path.length)
                     gapSource?.shape = traces(path, within: route.unverifiedIntervals(length: path.length),

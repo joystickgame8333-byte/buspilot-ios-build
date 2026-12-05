@@ -183,6 +183,14 @@ struct DriverScreen: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("open-search")
+            if let route = model.routes.first(where: { $0.id == "28085" }) {
+                Button("בדיקת נתיבים בירושלים") {
+                    model.showRoute(route)
+                    model.startSimulation(.laneApproach)
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("direct-jerusalem-lanes")
+            }
         }
     }
 
@@ -384,6 +392,14 @@ struct DriverScreen: View {
                     }
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("start-recovery-simulation")
+                }
+                if route.sections.contains(where: { $0.maneuvers.contains(where: { [20, 21].contains($0.type) }) }) {
+                    Button("בדיקת יציאה מהכביש") {
+                        panel = nil
+                        model.startSimulation(.highwayExit)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("start-highway-exit")
                 }
                 if model.hasLaneScenario {
                     Button {

@@ -26,9 +26,9 @@ struct TripTracker {
     private var lastAccepted: RouteProjection?
     private var missedCheckpoint = false
 
-    init(route: BusRoute) {
+    init(route: BusRoute, roadPath: RoutePath? = nil) {
         self.route = route
-        path = RoutePath(route.geometry)
+        path = roadPath ?? RoutePath(route.geometry)
     }
 
     var nextStop: Stop? { route.stops.dropFirst(visits).first }

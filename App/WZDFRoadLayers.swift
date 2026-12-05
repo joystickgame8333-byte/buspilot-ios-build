@@ -36,9 +36,9 @@ enum WZDFRoadLayers {
         style.addSource(source)
 
         let minor = tint(day: 0xffffff, night: 0x455764, dark: night)
-        let collector = tint(day: 0xfdfcf8, night: 0x607784, dark: night)
-        let primary = tint(day: 0xf4d193, night: 0xbaa378, dark: night)
-        let casing = tint(day: 0xc6cec4, night: 0x1c2a33, dark: night)
+        let collector = tint(day: 0xe5e8e8, night: 0x607784, dark: night)
+        let primary = tint(day: 0xc9b281, night: 0xbaa378, dark: night)
+        let casing = tint(day: 0x9ba7ac, night: 0x1c2a33, dark: night)
         addRoad("service", to: style, source: source, predicate: NSPredicate(format: "kind >= 9 AND level <= 0"),
                 color: tint(day: 0xf2f0e9, night: 0x3a4c58, dark: night),
                 casing: casing, widths: [14: 0.6, 17: 1.8, 20: 4.0], minimum: 13)
@@ -58,7 +58,7 @@ enum WZDFRoadLayers {
                 widths: [8: 1.0, 12: 2.2, 15: 4.2, 18: 7.8, 20: 12.5], minimum: 4)
         addRoad("roundabout", to: style, source: source,
                 predicate: NSPredicate(format: "roundabout == YES AND level <= 0"), color: collector,
-                casing: casing, widths: [13: 1.7, 16: 3.7, 20: 8.5], minimum: 13)
+                casing: casing, widths: [13: 1.7, 16: 5.0, 20: 10.0], minimum: 13)
         for level in Set(roads.roads.compactMap { $0.topology?.level }).filter({ (1...12).contains($0) }).sorted() {
             addRoad("deck-\(level)", to: style, source: source,
                     predicate: NSPredicate(format: "level == %d", level), color: collector,

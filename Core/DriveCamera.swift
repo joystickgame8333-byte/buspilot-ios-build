@@ -8,7 +8,7 @@ enum JunctionKind {
         switch self {
         case .street: return 65 + velocity * 5
         case .exit: return 120 + velocity * 7
-        case .roundabout: return 82 + velocity * 5
+        case .roundabout: return 105 + velocity * 6
         }
     }
 
@@ -53,7 +53,7 @@ struct DriveCamera {
         let dt = min(0.6, max(0.06, elapsed))
         let alpha = 1 - exp(-dt / 0.42)
         let change = previous.map { Self.delta(target, from: $0.heading) * alpha } ?? 0
-        heading = ((previous.map { $0.heading + min(115 * dt, max(-115 * dt, change)) } ?? course) + 360)
+        heading = ((previous.map { $0.heading + min(72 * dt, max(-72 * dt, change)) } ?? course) + 360)
             .truncatingRemainder(dividingBy: 360)
         let targetAltitude = 305 + speed * 13 - approach * (112 + speed * 2)
         altitude = previous.map { $0.altitude + (targetAltitude - $0.altitude) * alpha } ?? targetAltitude

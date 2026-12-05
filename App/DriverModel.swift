@@ -8,7 +8,7 @@ import UIKit
 @Observable
 final class DriverModel {
     enum Mode { case browse, preview, driving, simulation, fixedLab }
-    enum Demo { case fullRoute, recordedRecovery, laneApproach }
+    enum Demo { case fullRoute, recordedRecovery, laneApproach, highwayExit }
 
     let routes: [BusRoute]
     let localRoads = LocalRoadMaps()
@@ -197,7 +197,9 @@ final class DriverModel {
         simulatedDeviation = false
         simulatedDeviationTime = 0
         hasRecovered = false
-        if demo == .laneApproach, let approach = firstLaneApproach(route) {
+        if demo == .highwayExit, let turn = route.sections.flatMap(\.maneuvers).first(where: { [20, 21].contains($0.type) }) {
+            prepareReplay(to: max(0, turn.meters - 150), route: route)
+        } else if demo == .laneApproach, let approach = firstLaneApproach(route) {
             prepareReplay(to: max(0, approach.beginMeters - 18), route: route)
         } else {
             acceptSimulation(at: 0, elapsed: 1)
@@ -256,7 +258,7 @@ final class DriverModel {
     }
 
     private func prepareReplay(to target: Double, route: BusRoute) {
-        var replay = TripTracker(route: route)
+        var replay = TripTracker(route: route, roadPath: tracker?.path)
         let path = replay.path
         var fix: LocationSample
         repeat {
@@ -302,7 +304,15 @@ final class DriverModel {
         legacyReplayPausedForTests = false
         #endif
         self.mode = mode
-        tracker = TripTracker(route: route)
+        var path = localRoads.map.map { OfficialRoadMatch.build(route, map: $0) } ?? RoutePath(route.geometry)
+        if route.id == "28085", let map = localRoads.map {
+            for course in FixedCourse.allCases {
+                guard let replay = try? FixedRouteReplay(course: course, map: map) else { continue }
+                let band = course == .city ? 45_400.0...46_250.0 : 8_800.0...10_800.0
+                path = path.aligned(to: replay.tracker.route.path, within: band) ?? path
+            }
+        }
+        tracker = TripTracker(route: route, roadPath: path)
         sample = nil
         guidance = Guidance()
         speechCount = 0

@@ -44,6 +44,41 @@ struct RoutePath {
         distances = accumulated
     }
 
+    // Preserve official GTFS chainage for stops and maneuvers while drawing original road vertices.
+    func aligned(to road: RoutePath, within band: ClosedRange<Double>) -> RoutePath? {
+        guard road.points.count >= 2, road.length > 15 else { return nil }
+        var measures: [Double] = []
+        for (i, point) in road.points.enumerated() {
+            let expected = measures.last.map { $0 + road.distances[i] - road.distances[i - 1] }
+            let low = max(band.lowerBound, measures.last ?? band.lowerBound)
+            let high = min(band.upperBound, (expected ?? band.upperBound) + 35)
+            guard let hit = project(point, from: low, to: high, expected: expected),
+                  hit.offset <= 14, hit.meters > (measures.last ?? -1) + 0.02
+            else { return nil }
+            measures.append(hit.meters)
+        }
+        guard let first = measures.first, let last = measures.last,
+              abs(last - first - road.length) < max(12, road.length * 0.05) else { return nil }
+        // Reject shapes that cut across an intervening bend between otherwise close endpoints.
+        for i in 1..<measures.count {
+            let span = measures[i] - measures[i-1]
+            for d in stride(from: 0.0, to: span, by: 5) {
+                let reference = position(at: measures[i-1] + d)
+                let candidate = road.points[i-1].interpolate(to: road.points[i], fraction: d / span)
+                guard reference.distance(to: candidate) <= 15 else { return nil }
+            }
+        }
+        let before = distances.prefix { $0 < first - 1 }.count
+        let after = distances.firstIndex { $0 > last + 1 } ?? points.count
+        return RoutePath(points: Array(points.prefix(before)) + road.points + Array(points.dropFirst(after)),
+                         distances: Array(distances.prefix(before)) + measures + Array(distances.dropFirst(after)))
+    }
+
+    private init(points: [Point], distances: [Double]) {
+        self.points = points
+        self.distances = distances
+    }
+
     private func segment(at meters: Double) -> Int {
         var lower = 0
         var upper = points.count - 1
