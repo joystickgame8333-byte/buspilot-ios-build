@@ -70,6 +70,16 @@ jobs:
                   recording.unlink()
           PY
           fi
+      - name: Record the fixed-route camera replay
+        run: |
+          simulator=$(xcrun simctl list devices booted -j | python3 -c 'import json,sys; print(next(p["udid"] for k,v in json.load(sys.stdin)["devices"].items() if ".iOS-" in k for p in v))')
+          xcrun simctl io "$simulator" recordVideo --codec=h264 "$RUNNER_TEMP/evidence/BusPilot-Camera-Replay.mp4" &
+          recorder=$!
+          trap 'kill -INT "$recorder" 2>/dev/null || true; wait "$recorder" || true' EXIT
+          xcodebuild test-without-building -project BusPilot.xcodeproj -scheme BusPilot -configuration Debug \
+            -destination "id=$simulator" -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/simulator" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/packages" \
+            -only-testing:BusPilotUITests/BusPilotUITests/testFixedRouteLabShowsNativeCameraAndVerifiedGeometryCues
       - uses: actions/upload-artifact@v4
         if: always()
         with:

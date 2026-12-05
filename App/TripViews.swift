@@ -211,16 +211,12 @@ struct TripFooter: View {
             .accessibilityIdentifier("mute-voice")
             if model.mode == .simulation {
                 HStack(spacing: 10) {
-                    Menu {
-                        ForEach([1.0, 4.0, 12.0], id: \.self) { rate in
-                            Button("×\(Int(rate))") { model.replayRate = rate }
-                        }
-                    } label: {
-                        Label("×\(Int(model.replayRate))", systemImage: "gauge.with.dots.needle.33percent")
-                            .frame(minWidth: 54, minHeight: 34)
-                            .contentShape(Rectangle())
+                    ForEach([1.0, 4.0, 12.0], id: \.self) { rate in
+                        Button("×\(Int(rate))") { model.replayRate = rate }
+                            .fontWeight(model.replayRate == rate ? .bold : .regular)
+                            .frame(minHeight: 32)
+                            .accessibilityAddTraits(model.replayRate == rate ? .isSelected : [])
                     }
-                    .accessibilityIdentifier("simulation-rate")
                     Spacer(minLength: 0)
                     if model.hasRecovered {
                         Label("המעקב חודש", systemImage: "checkmark")

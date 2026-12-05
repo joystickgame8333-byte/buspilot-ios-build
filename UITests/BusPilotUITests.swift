@@ -264,10 +264,9 @@ final class BusPilotUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["recovery-route"].waitForExistence(timeout: 20))
         capture(app, name: "06-valhalla-recovery")
         openTripOptions(in: app)
-        let rateButton = app.buttons["simulation-rate"]
+        let rateButton = app.buttons["×12"]
         XCTAssertTrue(rateButton.waitForExistence(timeout: 10))
         rateButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        app.buttons["×12"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["simulation-recovered"].firstMatch.waitForExistence(timeout: 30))
     }
 

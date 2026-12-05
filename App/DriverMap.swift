@@ -126,6 +126,7 @@ struct DriverMap: UIViewRepresentable {
             lastRecoveryPoints = []
             lastManeuverPoint = nil
             updateGeometry(mapView)
+            Task { model.mapStatus = .ready }
         }
 
         func mapViewDidFinishLoadingMap(_ mapView: MLNMapView) {
