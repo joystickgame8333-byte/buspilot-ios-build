@@ -28,7 +28,7 @@ struct ManeuverCard: View {
                     .font(.system(model.nextInstruction == nil ? .headline : .subheadline, weight: .bold))
                     .lineLimit(2)
                     .accessibilityIdentifier("maneuver-text")
-                if let exit = model.nextInstruction?.roundaboutExit {
+                if let turn = model.nextInstruction, model.verifiedExitIDs.contains(turn.id), let exit = turn.roundaboutExit {
                     Text("יציאה \(exit)")
                         .font(.subheadline.weight(.black))
                         .foregroundStyle(Palette.ink)

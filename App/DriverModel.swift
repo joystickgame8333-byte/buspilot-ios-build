@@ -14,6 +14,7 @@ final class DriverModel {
     let localRoads = LocalRoadMaps()
     private(set) var route: BusRoute?
     private(set) var mode = Mode.browse
+    private(set) var verifiedExitIDs = Set<String>()
     private(set) var tracker: TripTracker?
     private(set) var sample: LocationSample?
     private(set) var following = false
@@ -304,6 +305,7 @@ final class DriverModel {
         legacyReplayPausedForTests = false
         #endif
         self.mode = mode
+        verifiedExitIDs = localRoads.map.map { OfficialRoadMatch.verifiedExits(route, map: $0) } ?? []
         var path = localRoads.map.map { OfficialRoadMatch.build(route, map: $0) } ?? RoutePath(route.geometry)
         if route.id == "28085", let map = localRoads.map {
             for course in FixedCourse.allCases {

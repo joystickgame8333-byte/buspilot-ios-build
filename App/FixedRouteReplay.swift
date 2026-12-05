@@ -140,6 +140,67 @@ enum OfficialRoadMatch {
         let points: [Point]
     }
 
+    static func verifiedExits(_ official: BusRoute, map: WZDFRoadMap) -> Set<String> {
+        struct Arc {
+            let target: Node
+            let path: RoutePath
+            let ring: Bool
+            let level: Int
+        }
+        let rings = map.roads.filter { $0.roundabout }
+        let ringTiles = Set(rings.compactMap { $0.topology?.key.tile })
+        var outgoing = [Node: [Arc]]()
+        var entrances = Set<Node>()
+        for road in map.roads {
+            guard let t = road.topology, ringTiles.contains(t.key.tile), road.vertices.count >= 2 else { continue }
+            let a = Node(tile: t.key.tile, index: t.fromIndex)
+            let b = Node(tile: t.key.tile, index: t.toIndex)
+            let points = road.vertices.map { Point(lat: $0.lat, lon: $0.lon) }
+            if t.forward {
+                outgoing[a, default: []].append(Arc(target: b, path: RoutePath(points), ring: road.roundabout, level: t.level))
+                if !road.roundabout { entrances.insert(b) }
+            }
+            if t.backward {
+                outgoing[b, default: []].append(Arc(target: a, path: RoutePath(Array(points.reversed())), ring: road.roundabout, level: t.level))
+                if !road.roundabout { entrances.insert(a) }
+            }
+        }
+        let reference = RoutePath(official.geometry)
+        let entries = entrances.filter { outgoing[$0]?.contains(where: { $0.ring }) == true }
+        var verified = Set<String>()
+        for section in official.sections {
+            for (turn, exit) in zip(section.maneuvers, section.maneuvers.dropFirst()) {
+                guard turn.type == 26, exit.type == 27, let number = turn.roundaboutExit else { continue }
+                let entryPoint = reference.position(at: turn.meters)
+                let exitPoint = reference.position(at: exit.meters)
+                let candidates = entries.filter { node in
+                    outgoing[node]?.first?.path.points.first.map { $0.distance(to: entryPoint) <= 9 } == true
+                }
+                guard candidates.count == 1, var node = candidates.first else { continue }
+                var visited = Set<Node>()
+                var count = 0
+                while visited.insert(node).inserted {
+                    let next = (outgoing[node] ?? []).filter { $0.ring }
+                    guard next.count == 1, let arc = next.first, let end = arc.path.points.last else { break }
+                    node = arc.target
+                    let branches = (outgoing[node] ?? []).filter { !$0.ring && $0.level == arc.level }
+                    guard branches.count <= 1 else { break }
+                    if let branch = branches.first {
+                        count += 1
+                        if end.distance(to: exitPoint) <= 9 {
+                            let heading = reference.bearing(at: exit.meters + 12)
+                            if count == number && angularDifference(branch.path.bearing(at: 8), heading) < 30 {
+                                verified.insert(turn.id)
+                            }
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        return verified
+    }
+
     static func build(_ official: BusRoute, map: WZDFRoadMap) -> RoutePath {
         let reference = RoutePath(official.geometry)
         var grid: [Int: [Double]] = [:]

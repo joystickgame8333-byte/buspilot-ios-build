@@ -125,7 +125,7 @@ enum WZDFRoadLayers {
             let label = number ?? name
             let key = (number == nil ? "street:" : "number:") + label
                 .replacingOccurrences(of: "׳", with: "'").replacingOccurrences(of: "״", with: "\"")
-            let spacing = number == nil ? 4_400.0 : 2_400.0
+            let spacing = number == nil ? 2_600.0 : 2_200.0
             guard !(placements[key] ?? []).contains(where: {
                 hypot(Double($0.latMicro - point.latMicro), Double($0.lonMicro - point.lonMicro) * 0.85) < spacing
             }) else { continue }
@@ -146,7 +146,7 @@ enum WZDFRoadLayers {
             else { streetPins.append(feature) }
         }
         var numberSource: MLNShapeSource?
-        for (id, pins, zoom) in [("numbers", [MLNPointFeature](), Float(10.5)), ("streets", streetPins, Float(14))] {
+        for (id, pins, zoom) in [("numbers", [MLNPointFeature](), Float(10.5)), ("streets", streetPins, Float(13.5))] {
             let source = MLNShapeSource(identifier: "wzdf-label-source-\(id)",
                                         shape: MLNShapeCollectionFeature(shapes: pins), options: nil)
             style.addSource(source)
