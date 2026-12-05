@@ -17,6 +17,19 @@ INDEX = APP + "BusPilotWZDFIndex.txt"
 STROKES = APP + "BusPilotWZDFStrokes.json"
 
 
+def lua_palette(archive, mode):
+    source = archive.read(f"Payload/Waze.app/skins/default/skin_values.{mode}.lua").decode("utf-8-sig")
+    match = re.search(r"local\s+Palette\s*=\s*\{(.*?)^\}", source, re.M | re.S)
+    if not match:
+        raise ValueError(f"Missing {mode} Lua Palette")
+    values = {key: int(rgb, 16) for key, rgb in re.findall(
+        r"^\s*(\w+)\s*=\s*rgb\(0x([0-9A-Fa-f]{6})\)", match[1], re.M)}
+    required = {"map_background", "freeways", "primary", "secondary", "highways", "street", "ramps", "private"}
+    if not required <= values.keys():
+        raise ValueError(f"Incomplete {mode} Lua Palette")
+    return values
+
+
 def original_strokes(waze_ipa):
     groups = ("Freeways", "Secondary", "Highways", "Streets")
     strokes = {}
@@ -30,6 +43,7 @@ def original_strokes(waze_ipa):
                 if len(matches) != 1 or not 0 < float(matches[0]) < 100:
                     raise ValueError(f"Could not validate {mode} width for {group}.")
                 profile[group] = float(matches[0])
+            profile.update({"palette." + key: value for key, value in lua_palette(archive, mode).items()})
             strokes[mode] = profile
     return json.dumps(strokes, sort_keys=True, separators=(",", ":")).encode()
 
@@ -62,9 +76,9 @@ def package(binary_ipa, database, output, waze_ipa):
                 raise ValueError("Supply a clean unsigned build without a bundled cache.")
             info = plistlib.loads(source.read(APP + "Info.plist"))
             if (info["CFBundleIdentifier"], info["CFBundleShortVersionString"], info["CFBundleVersion"]) != (
-                "app.buspilot.driver.lab", "0.6.4", "12"
+                "app.buspilot.driver.lab", "0.6.5", "13"
             ):
-                raise ValueError("Supply the BusPilot 0.6.4 device build.")
+                raise ValueError("Supply the BusPilot 0.6.5 device build.")
             if struct.unpack_from("<II", source.read(APP + "BusPilot")) != (0xFEEDFACF, 0x0100000C):
                 raise ValueError("The app is not an arm64 device build.")
             with ZipFile(staged, "w", ZIP_DEFLATED) as release:

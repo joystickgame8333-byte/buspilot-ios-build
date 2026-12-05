@@ -1,0 +1,223 @@
+"""Build a local multiscale map experiment using the existing signed-coordinate WZDF format."""
+import argparse
+from copy import copy
+import json
+import math
+from pathlib import Path
+import re
+import sqlite3
+import struct
+import tempfile
+import zlib
+from zipfile import ZipFile
+
+from package_private_wzdf import lua_palette
+
+PALETTE_KEYS = {"Freeways": "freeways", "Primary": "primary", "Highways": "highways", "Ramps": "ramps", "Secondary": "secondary", "Streets": "street"}
+
+GROUPS = {1: "Freeways", 2: "Primary", 3: "Highways", 4: "Ramps", 5: "Secondary", 6: "Secondary", 7: "Streets"}
+APP = "Payload/BusPilot.app/"
+COVERAGE = APP + "BusPilotOverviewCoverage.json"
+
+
+def envelope(data):
+    if data[:12] != b"WZDF\x01\0\0\0\0\0\x03\0":
+        raise ValueError("Unexpected WZDF version")
+    compressed, plain = struct.unpack_from("<II", data, 12)
+    if compressed != len(data) - 20 or plain > 16_000_000:
+        raise ValueError("Invalid tile length")
+    raw = zlib.decompress(data[20:])
+    if len(raw) != plain:
+        raise ValueError("Invalid decoded size")
+    count = struct.unpack_from("<I", raw)[0]
+    head = 8 + 4 * count
+    ends = (0,) + struct.unpack_from(f"<{count}I", raw, 8)
+    def section(i):
+        a, b = ends[i:i + 2]
+        offset = head + ((a + 3) & ~3)
+        if b < a or offset + b - a > len(raw):
+            raise ValueError("Invalid tile section")
+        return raw[offset:offset + b - a]
+    return count, section
+
+
+def origin(tile, zoom):
+    base = 0
+    for level in range(zoom + 1):
+        factor = 4 ** level
+        size = factor * 10_000
+        rows = 179999999 // size + 1
+        cols = 359999999 // size + 1
+        if level == zoom:
+            col, row = divmod(tile - base, rows)
+            if not 0 <= col < cols:
+                raise ValueError("Invalid tile coordinate")
+            return col * size - 180000000, row * size - 90000000, factor
+        base += rows * cols
+
+
+def records(data, pattern):
+    layout = struct.Struct(pattern)
+    return layout.iter_unpack(data[:len(data) // layout.size * layout.size])
+
+
+def overview(database, bounds, scales=(1, 2), cells=None):
+    groups = {}
+    with sqlite3.connect(database.resolve().as_uri() + "?mode=ro&immutable=1", uri=True) as connection:
+        for tile, data in connection.execute("SELECT id,data FROM tiles_table"):
+            count, section = envelope(data)
+            if count != 46:
+                continue
+            identifier, level, _ = struct.unpack("<III", section(26))
+            if identifier != tile or level not in scales:
+                continue
+            west, south, factor = origin(tile, level)
+            size = 10_000 * factor
+            if west > bounds[2] or south > bounds[3] or west + size < bounds[0] or south + size < bounds[1]:
+                continue
+            points = list(records(section(13), "<HH"))
+            shapes = list(records(section(8), "<hh"))
+            kinds, levels, attributes = section(30), section(32), section(36)
+            for i, (a, b, shape, _) in enumerate(records(section(9), "<HHhH")):
+                a, b = a & 32767, b & 32767
+                if i >= len(kinds) or kinds[i] not in GROUPS or max(a,b) >= len(points):
+                    continue
+                x,y = points[a]
+                vertices = [(x,y)]
+                if shape >= 0:
+                    if shape >= len(shapes):
+                        continue
+                    marker, n = shapes[shape]
+                    if marker or n <= 0 or shape + n >= len(shapes):
+                        continue
+                    for dx,dy in shapes[shape+1:shape+n+1]:
+                        x += dx
+                        y += dy
+                        vertices.append((x,y))
+                elif shape != -1:
+                    continue
+                if vertices[-1] != points[b]:
+                    vertices.append(points[b])
+                if len(vertices) < 2 or any(not (0 <= x <= 10000 and 0 <= y <= 10000) for x,y in vertices):
+                    continue
+                elevation = struct.unpack_from("<b",levels,i)[0] if i < len(levels) else 0
+                if i * 4 < len(attributes) and attributes[i * 4] & 1:
+                    elevation = min(-1, elevation)
+                coords = [[(west+x*factor)/1e6,(south+y*factor)/1e6] for x,y in vertices]
+                key = (level, elevation, GROUPS[kinds[i]])
+                groups.setdefault(key, []).append(coords)
+                if cells is not None:
+                    x = (west + 180_000_000) // size
+                    y = (south + 90_000_000) // size
+                    cells.setdefault(key, set()).add(f"{x},{y}")
+    return groups
+
+
+def schema_values(schema):
+    return dict(re.findall(r"^([^#\s][^:\r\n]*):[ \t]*([^\r\n]+)", schema, re.M))
+
+
+def lua_thickness(structure, group):
+    start = structure.index(f'Category("{group}")')
+    end = structure.find('Category("', start + 1)
+    category = structure[start:end if end != -1 else len(structure)]
+    stops = []
+    thickness = None
+    for units, block in re.findall(r"(?:MinZoom|Zoom\((\d+)\))\s*\{(.*?)\}", category, re.S):
+        match = re.search(r"\bthickness\s*=\s*([\d.]+)", block)
+        if match:
+            thickness = float(match[1])
+        if thickness is not None:
+            stops.append((int(units) if units else 1, thickness))
+    return stops
+
+
+def make_style(template, groups, schema, structure, latitude, palette):
+    style = json.loads(template)
+    features = []
+    values = schema_values(schema)
+    style["layers"] = [layer for layer in style["layers"] if not layer["id"].startswith("overview-")]
+    ground = next(layer for layer in style["layers"] if layer["id"] == "ground")
+    ground["paint"]["background-color"] = f"#{palette['map_background']:06x}"
+    for level, elevation, group in sorted(groups, key=lambda key: (key[0], key[1], -list(GROUPS.values()).index(key[2]))):
+        lines = groups[level, elevation, group]
+        ident = f"overview-{level}-{elevation}-{group}"
+        features.append(dict(type="Feature", properties={"group": ident},
+                             geometry=dict(type="MultiLineString", coordinates=lines)))
+        color = f"#{palette[PALETTE_KEYS[group]]:06x}"
+        width = float(values[group + ".Thickness"])
+        visibility = float(values[group + ".Declutter"])
+        # Legacy zoom is latitude microdegrees per reference screen unit.
+        # MapLibre at pitch zero uses a nominal 512-unit world at zoom zero.
+        units_per_world = 360_000_000 * math.cos(math.radians(latitude)) / 512
+        def zoom(units):
+            return math.log2(units_per_world / units)
+        low, high = {2: (4, 10), 1: (10, 13), 0: (13, 24)}[level]
+        low = max(low, zoom(visibility))
+        if low >= high:
+            continue
+        stops = lua_thickness(structure, group)
+        expression = ["interpolate", ["linear"], ["zoom"]]
+        for units, thickness in reversed(stops):
+            expression.extend([zoom(units), thickness])
+        style["layers"].append(dict(id=ident, type="line", source="wzdf-overview", minzoom=low, maxzoom=high,
+            filter=["==", "group", ident], layout={"line-cap": "round", "line-join": "round"},
+            paint={"line-color": color, "line-width": expression if len(stops) >= 2 else width}))
+    style["sources"]["wzdf-overview"] = dict(type="geojson", tolerance=0,
+        data=dict(type="FeatureCollection",features=features))
+    return json.dumps(style,separators=(",",":")).encode()
+
+
+def build(base, database, skins, output):
+    if output.resolve() in {p.resolve() for p in (base,database,skins)}:
+        raise ValueError("Choose a distinct output file")
+    with ZipFile(base) as app, ZipFile(skins) as resources:
+        if app.read(APP+"tiles_nt.db") != database.read_bytes():
+            raise ValueError("Cache differs from the embedded map")
+        geometry=json.loads(app.read(APP+"Route381.json"))["geometry"]
+        bounds=[min(p["lon"] for p in geometry)*1e6-30000,min(p["lat"] for p in geometry)*1e6-30000,
+                max(p["lon"] for p in geometry)*1e6+30000,max(p["lat"] for p in geometry)*1e6+30000]
+        cells = {}
+        groups = overview(database, bounds, cells=cells)
+        if {k[0] for k in groups} != {1,2}:
+            raise ValueError("Missing multiscale geometry")
+        changes = {}
+        coverage = {}
+        for mode in ("day","night"):
+            name=APP+"WZDF"+mode.title()+".json"
+            schema=resources.read("Payload/Waze.app/skins/default/schema_"+mode).decode("utf-8-sig")
+            structure = resources.read("Payload/Waze.app/skins/default/skin_structure.main.lua").decode("utf-8-sig")
+            changes[name] = make_style(app.read(name), groups, schema, structure, (bounds[1] + bounds[3]) / 2e6, lua_palette(resources, mode))
+            layers = {layer["id"]: layer for layer in json.loads(changes[name])["layers"]}
+            coverage[mode] = {
+                f"{level}-{elevation}-{group}": {"minimum": layer["minzoom"], "cells": sorted(keys)}
+                for (level, elevation, group), keys in cells.items()
+                if (layer := layers.get(f"overview-{level}-{elevation}-{group}"))
+            }
+        changes[COVERAGE] = json.dumps(coverage, sort_keys=True).encode()
+        output.parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=output.parent,delete=False) as temp:
+            staged=Path(temp.name)
+        try:
+            with ZipFile(staged,"w") as result:
+                for entry in app.infolist():
+                    result.writestr(copy(entry), changes.get(entry.filename, app.read(entry.filename)))
+                if COVERAGE not in app.namelist():
+                    result.writestr(COVERAGE, changes[COVERAGE])
+            with ZipFile(staged) as result:
+                if (result.testzip() or result.read(COVERAGE) != changes[COVERAGE]
+                        or any(result.read(n) != changes.get(n, app.read(n)) for n in app.namelist())):
+                    raise ValueError("Bundle integrity failed")
+            staged.replace(output)
+        finally:
+            staged.unlink(missing_ok=True)
+        print({level: sum(len(v) for k,v in groups.items() if k[0] == level) for level in (1,2)})
+        print("Style layers by theme:", {name: len(json.loads(data)["layers"]) for name, data in changes.items() if name != COVERAGE})
+
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    for name in ("base","database","skins","output"):
+        parser.add_argument(name,type=Path)
+    args=parser.parse_args()
+    build(args.base,args.database,args.skins,args.output)

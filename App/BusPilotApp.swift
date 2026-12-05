@@ -12,7 +12,7 @@ struct BusPilotApp: App {
 }
 
 private enum Panel: String, Identifiable {
-    case search, stations, start, sources, componentLab, racheli, fixedCourse
+    case search, stations, start, sources, componentLab, racheli, fixedCourse, mapLab
     var id: String { rawValue }
 }
 
@@ -88,6 +88,8 @@ struct DriverScreen: View {
                         sources
                     case .componentLab:
                         ComponentLabScreen(reference: model.routes.first(where: { $0.id == "28085" })?.geometry ?? [])
+                    case .mapLab:
+                        StandaloneMapLab(roads: model.localRoads.map)
                     case .racheli:
                         RacheliScreen(voice: model.racheli)
                     case .fixedCourse:
@@ -204,6 +206,7 @@ struct DriverScreen: View {
                         }
                         .accessibilityIdentifier("open-fixed-lab")
                     }
+                    Button("מעבדת תצוגת מפה", systemImage: "map") { panel = .mapLab }
                     Button(model.isNight ? "תצוגת יום" : "תצוגת לילה", systemImage: model.isNight ? "sun.max" : "moon") {
                         model.mapStatus = .loading
                         model.isNight.toggle()

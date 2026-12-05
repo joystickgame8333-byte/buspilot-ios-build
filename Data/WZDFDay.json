@@ -3,6 +3,6 @@
   "name": "BusPilot local roads day",
   "sources": {},
   "layers": [
-    { "id": "ground", "type": "background", "paint": { "background-color": "#e9ede3" } }
+    { "id": "ground", "type": "background", "paint": { "background-color": "#fafafa" } }
   ]
 }

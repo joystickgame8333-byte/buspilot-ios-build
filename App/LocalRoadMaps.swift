@@ -89,7 +89,7 @@ final class LocalRoadMaps {
         guard let cache = Bundle.main.url(forResource: "tiles_nt", withExtension: "db"),
               let revisionFile = Bundle.main.url(forResource: "BusPilotWZDFIndex", withExtension: "txt"),
               let identifier = try? String(contentsOf: revisionFile, encoding: .utf8) else { return nil }
-        return (cache, "map-v3:" + identifier)
+        return (cache, "map-v4:" + identifier)
     }
 
     func received(_ result: Result<URL, any Error>, corridor: WZDFBounds) {

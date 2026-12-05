@@ -400,11 +400,11 @@ struct DriverMap: UIViewRepresentable {
         }
 
         private func addRouteLayers(to style: MLNStyle, night: Bool) -> MLNShapeSource {
-            let itinerary = MLNShapeSource(identifier: "pilot-itinerary", shape: nil, options: nil)
-            let traveled = MLNShapeSource(identifier: "pilot-traveled", shape: nil, options: nil)
-            let rejoin = MLNShapeSource(identifier: "pilot-rejoin", shape: nil, options: nil)
-            let unverified = MLNShapeSource(identifier: "pilot-unverified", shape: nil, options: nil)
-            let junction = MLNShapeSource(identifier: "pilot-junction", shape: nil, options: nil)
+            let itinerary = MLNShapeSource(identifier: "pilot-itinerary", shape: nil, options: [MLNShapeSourceOptionSimplificationTolerance: 0])
+            let traveled = MLNShapeSource(identifier: "pilot-traveled", shape: nil, options: [MLNShapeSourceOptionSimplificationTolerance: 0])
+            let rejoin = MLNShapeSource(identifier: "pilot-rejoin", shape: nil, options: [MLNShapeSourceOptionSimplificationTolerance: 0])
+            let unverified = MLNShapeSource(identifier: "pilot-unverified", shape: nil, options: [MLNShapeSourceOptionSimplificationTolerance: 0])
+            let junction = MLNShapeSource(identifier: "pilot-junction", shape: nil, options: [MLNShapeSourceOptionSimplificationTolerance: 0])
             [itinerary, traveled, rejoin, unverified, junction].forEach(style.addSource)
             let active = night ? UIColor(red: 0.74, green: 0.60, blue: 1.0, alpha: 1)
                 : UIColor(red: 0.39, green: 0.21, blue: 0.82, alpha: 1)
@@ -422,6 +422,8 @@ struct DriverMap: UIViewRepresentable {
                                                ("pilot-junction-outline", junction, border, 13.0),
                                                ("pilot-junction-branch", junction, active, 9.0)] {
                 let layer = MLNLineStyleLayer(identifier: id, source: source)
+                layer.lineJoin = NSExpression(forConstantValue: "round")
+                layer.lineCap = NSExpression(forConstantValue: "round")
                 layer.lineColor = NSExpression(forConstantValue: color)
                 layer.lineWidth = NSExpression(forMLNInterpolating: .zoomLevelVariable, curveType: .linear,
                                               parameters: nil,

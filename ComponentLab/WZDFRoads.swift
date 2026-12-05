@@ -6,6 +6,7 @@ struct WZDFRoad: Codable, Sendable {
     let name: String?
     let roundabout: Bool
     var topology: WZDFRoadTopology? = nil
+    var tunnel: Bool? = nil
 
     var number: String? {
         guard kind <= 5, let token = name?.split(separator: " ").first,
@@ -136,6 +137,7 @@ private extension CacheEnvelope {
         let directions = section(15)
         let levels = section(32)
         let lanes = section(43)
+        let attributes = section(36)
         return (0..<(lineTable.count / 8)).compactMap { index in
             let kind = bytes[kinds.lowerBound + index]
             let record = lineTable.lowerBound + index * 8
@@ -154,7 +156,8 @@ private extension CacheEnvelope {
                             name: street != 0xffff && names.indices.contains(streetIndex) ? names[streetIndex] : nil,
                             roundabout: roundaboutIDs.contains(index),
                             topology: topology(tile: tile, index: index, record: record,
-                                               directions: directions, levels: levels, lanes: lanes))
+                                               directions: directions, levels: levels, lanes: lanes),
+                            tunnel: attributes.flatMap { $0.count / 4 > index ? bytes[$0.lowerBound + index * 4] & 1 != 0 : nil })
         }
     }
 

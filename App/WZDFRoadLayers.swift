@@ -12,63 +12,115 @@ enum WZDFRoadLayers {
         return profiles
     }()
 
-    private static func widths(_ values: [Double: Double], group: String, night: Bool,
-                               reference: Double) -> [Double: Double] {
-        let profile = profiles[night ? "night" : "day"]
-        guard let original = profile?[group], let maximum = profile?["Freeways"], maximum > 0 else { return values }
-        let scale = min(1.35, max(0.7, original / maximum / reference))
-        return values.mapValues { $0 * scale }
-    }
-
     static func add(_ roads: WZDFRoadMap, to style: MLNStyle, night: Bool) -> WZDFNumberLabels {
-        addAreas(roads.areas, to: style, night: night)
+        // Hide matched detail only during the zoom bands covered by the overview.
+        let hasOverview = style.source(withIdentifier: "wzdf-overview") != nil
+        let coverage = hasOverview ? overviewCoverage[night ? "night" : "day"] ?? [:] : [:]
+        if let ground = style.layer(withIdentifier: "ground") as? MLNBackgroundStyleLayer {
+            ground.backgroundColor = NSExpression(forConstantValue: palette("map_background", night: night,
+                day: 0xfafafa, dark: 0x555a60))
+        }
+        addAreas(roads.areas, to: style, night: night, floor: 0)
         var features: [MLNPolylineFeature] = []
         features.reserveCapacity(roads.roads.count)
+        var levelKinds: [Int: Set<Int>] = [:]
         for road in roads.roads {
+            guard road.vertices.count >= 2 else { continue }
             var coordinates = road.vertices.map(\.coordinate)
             let feature = MLNPolylineFeature(coordinates: &coordinates, count: UInt(coordinates.count))
-            let level = road.topology?.level ?? 0
-            feature.attributes = ["kind": Int(road.kind), "roundabout": road.roundabout,
-                                  "level": (-12...12).contains(level) ? level : 0]
+            let elevation = road.topology?.level ?? 0
+            let raw = road.tunnel == true ? min(-1, elevation) : elevation
+            let level = (-12...12).contains(raw) ? raw : 0
+            levelKinds[level, default: []].insert(Int(road.kind))
+            feature.attributes = ["kind": Int(road.kind), "level": level,
+                                  "overviewFloor": overlapFloor(road, level: level, coverage: coverage)]
             features.append(feature)
         }
-        let source = MLNShapeSource(identifier: "wzdf-roads", shape: MLNShapeCollectionFeature(shapes: features), options: nil)
+        let source = MLNShapeSource(identifier: "wzdf-roads", shape: MLNShapeCollectionFeature(shapes: features), options: [MLNShapeSourceOptionSimplificationTolerance: 0])
         style.addSource(source)
 
-        let minor = tint(day: 0xffffff, night: 0x455764, dark: night)
-        let collector = tint(day: 0xe5e8e8, night: 0x607784, dark: night)
-        let primary = tint(day: 0xc9b281, night: 0xbaa378, dark: night)
-        let casing = tint(day: 0x9ba7ac, night: 0x1c2a33, dark: night)
-        addRoad("service", to: style, source: source, predicate: NSPredicate(format: "kind >= 9 AND level <= 0"),
-                color: tint(day: 0xf2f0e9, night: 0x3a4c58, dark: night),
-                casing: casing, widths: [14: 0.6, 17: 1.8, 20: 4.0], minimum: 13)
-        addRoad("minor", to: style, source: source, predicate: NSPredicate(format: "kind == 7 AND level <= 0"), color: minor,
-                casing: casing, widths: widths([12: 0.7, 15: 2.2, 18: 4.8, 20: 8], group: "Streets",
-                                               night: night, reference: 0.31), minimum: 11)
-        addRoad("collector", to: style, source: source,
-                predicate: NSPredicate(format: "kind >= 5 AND kind < 7 AND level <= 0"), color: collector,
-                casing: casing, widths: widths([9: 0.8, 13: 1.8, 16: 4.5, 20: 9.5], group: "Secondary",
-                                               night: night, reference: 0.72), minimum: 9)
-        addRoad("primary", to: style, source: source, predicate: NSPredicate(format: "kind >= 3 AND kind < 5 AND level <= 0"),
-                color: primary, casing: casing,
-                widths: widths([8: 1, 12: 2, 15: 3.6, 20: 10], group: "Highways",
-                               night: night, reference: 0.48), minimum: 6)
-        addRoad("highway", to: style, source: source, predicate: NSPredicate(format: "kind < 3 AND level <= 0"), color: primary,
-                casing: tint(day: 0xb29868, night: 0x40392c, dark: night),
-                widths: [8: 1.0, 12: 2.2, 15: 4.2, 18: 7.8, 20: 12.5], minimum: 4)
-        addRoad("roundabout", to: style, source: source,
-                predicate: NSPredicate(format: "roundabout == YES AND level <= 0"), color: collector,
-                casing: casing, widths: [13: 1.7, 16: 5.0, 20: 10.0], minimum: 13)
-        for level in Set(roads.roads.compactMap { $0.topology?.level }).filter({ (1...12).contains($0) }).sorted() {
-            addRoad("deck-\(level)", to: style, source: source,
-                    predicate: NSPredicate(format: "level == %d", level), color: collector,
-                    casing: tint(day: 0xa0aaa6, night: 0x172029, dark: night),
-                    widths: [11: 1.0, 14: 2.5, 18: 6, 20: 9], minimum: 10)
+        // Class mapping follows the existing overview experiment. It is provisional,
+        // not evidence of lane-level semantics. Width curves remain calibrated estimates.
+        let classes: [RoadPaint] = [
+            .init(id: "other", kinds: [9, 15, 16], paletteKey: "private", day: 0xd8dcd0, dark: 0x343f46,
+                  widths: [14: 1.0, 17: 2.2, 20: 5], minimum: 13),
+            .init(id: "minor", kinds: [7], paletteKey: "street", day: 0xd5d9d0, dark: 0x343b41,
+                  widths: [12: 1.0, 15: 3, 18: 7, 20: 12], minimum: 11),
+            .init(id: "collector", kinds: [5, 6], paletteKey: "secondary", day: 0xc4d4ca, dark: 0x30373c,
+                  widths: [9: 1, 13: 2.3, 16: 5.5, 20: 16], minimum: 9),
+            .init(id: "ramp", kinds: [4], paletteKey: "ramps", day: 0xc5cab6, dark: 0x262e36,
+                  widths: [10: 1, 15: 3, 18: 6, 20: 12], minimum: 10),
+            .init(id: "highway", kinds: [3], paletteKey: "highways", day: 0xbcbfb2, dark: 0x33363d,
+                  widths: [8: 1, 13: 2.3, 16: 5.5, 20: 16], minimum: 6),
+            .init(id: "primary", kinds: [2], paletteKey: "primary", day: 0xa7b7a9, dark: 0x272d34,
+                  widths: [8: 1, 12: 2.4, 16: 6, 20: 18], minimum: 5),
+            .init(id: "freeway", kinds: [1], paletteKey: "freeways", day: 0x99a28a, dark: 0x2b2e33,
+                  widths: [8: 1.3, 12: 2.8, 16: 7, 20: 21], minimum: 4)
+        ]
+        // Compose each elevation independently: every casing first, every fill second.
+        // This avoids cross-class casing seams on same-level intersections while keeping
+        // bridge decks above surface roads. Roundabouts retain their real road class and
+        // geometry; do not paint a second roundabout layer over the same segments.
+        for level in levelKinds.keys.sorted() {
+            for casing in [true, false] {
+                for roadClass in classes where !(levelKinds[level] ?? []).isDisjoint(with: roadClass.kinds) {
+                    let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+                        NSPredicate(format: "kind IN %@", Array(roadClass.kinds)), NSPredicate(format: "level == %d", level)])
+                    let color = palette(roadClass.paletteKey, night: night, day: roadClass.day, dark: roadClass.dark)
+                    let fill = level < 0 ? color.withAlphaComponent(0.68) : color
+                    let stroke = casing ? shade(color, factor: night ? 0.74 : 0.86) : fill
+                    let widths = casing ? roadClass.widths.mapValues { $0 + 1.2 } : roadClass.widths
+                    let group = roadClass.overviewGroup
+                    let coarse = coverage["2-\(level)-\(group)"]?.minimum
+                    let regional = coverage["1-\(level)-\(group)"]?.minimum
+                    addRoad("\(level)-\(roadClass.id)-\(casing ? "casing" : "fill")", to: style, source: source,
+                            predicate: predicate, color: stroke, widths: widths,
+                            minimum: roadClass.minimum, coarse: coarse, regional: regional)
+                }
+            }
         }
-        return addLabels(roads.roads, to: style, night: night)
+        return addLabels(roads.roads, to: style, night: night, floor: 0)
     }
 
-    private static func addAreas(_ areas: [WZDFArea], to style: MLNStyle, night: Bool) {
+    private struct RoadPaint {
+        let id: String
+        let kinds: Set<Int>
+        let paletteKey: String
+        let day: UInt32
+        let dark: UInt32
+        let widths: [Double: Double]
+        let minimum: Float
+
+        var overviewGroup: String {
+            switch id {
+            case "minor": "Streets"
+            case "collector": "Secondary"
+            case "ramp": "Ramps"
+            case "highway": "Highways"
+            case "primary": "Primary"
+            case "freeway": "Freeways"
+            default: ""
+            }
+        }
+    }
+
+    private static func palette(_ key: String, night: Bool, day: UInt32, dark: UInt32) -> UIColor {
+        let original = profiles[night ? "night" : "day"]?["palette.\(key)"]
+        let fallback = night ? dark : day
+        let rgb = original.flatMap { value in
+            value.isFinite && value >= 0 && value <= 0xffffff ? UInt32(value) : nil
+        } ?? fallback
+        return tint(day: rgb, night: rgb, dark: night)
+    }
+
+    // Host color.* Lua functions are not known; this casing shade is an approximation.
+    private static func shade(_ color: UIColor, factor: CGFloat) -> UIColor {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, alpha: CGFloat = 0
+        guard color.getRed(&r, green: &g, blue: &b, alpha: &alpha) else { return color }
+        return UIColor(red: r * factor, green: g * factor, blue: b * factor, alpha: alpha)
+    }
+
+    private static func addAreas(_ areas: [WZDFArea], to style: MLNStyle, night: Bool, floor: Float) {
         guard !areas.isEmpty else { return }
         let features = areas.map { area in
             var points = area.vertices.map(\.coordinate)
@@ -79,36 +131,91 @@ enum WZDFRoadLayers {
         let source = MLNShapeSource(identifier: "wzdf-areas", shape: MLNShapeCollectionFeature(shapes: features), options: nil)
         style.addSource(source)
         let groups: [(WZDFArea.Kind, UInt32, UInt32, Float)] = [
-            (.land, 0xeaeadb, 0x2a382f, 9), (.vegetation, 0xd0e3b7, 0x294936, 10),
-            (.water, 0xb7dce5, 0x285574, 10), (.building, 0xdfd9cf, 0x384750, 14)
+            (.land, 0xf3f2ef, 0x50565b, 9), (.vegetation, 0xb4eda0, 0x537e6d, 10),
+            (.water, 0x9cd8eb, 0x536c7c, 10), (.building, 0xe8e8e6, 0x464b52, 14)
         ]
         for (kind, day, dark, zoom) in groups {
             let layer = MLNFillStyleLayer(identifier: "wzdf-area-\(kind.rawValue)", source: source)
             layer.predicate = NSPredicate(format: "kind == %d", kind.rawValue)
-            layer.minimumZoomLevel = zoom
+            layer.minimumZoomLevel = max(floor, zoom)
             layer.fillColor = NSExpression(forConstantValue: tint(day: day, night: dark, dark: night))
             if kind == .building {
                 layer.fillOutlineColor = NSExpression(forConstantValue: tint(day: 0xbfb6aa, night: 0x556875, dark: night))
             }
-            style.addLayer(layer)
+            if let firstOverview = style.layers.first(where: { $0.identifier.hasPrefix("overview-") }) {
+                style.insertLayer(layer, below: firstOverview)
+            } else {
+                style.addLayer(layer)
+            }
         }
     }
 
     private static func addRoad(_ id: String, to style: MLNStyle, source: MLNShapeSource,
-                                predicate: NSPredicate, color: UIColor, casing: UIColor,
-                                widths: [Double: Double], minimum: Float) {
-        for (suffix, tint, stroke) in [("casing", casing, widths.mapValues { $0 + 1.2 }), ("fill", color, widths)] {
-            let layer = MLNLineStyleLayer(identifier: "wzdf-\(id)-\(suffix)", source: source)
-            layer.predicate = predicate
-            layer.minimumZoomLevel = minimum
-            layer.lineColor = NSExpression(forConstantValue: tint)
+                                predicate: NSPredicate, color: UIColor,
+                                widths: [Double: Double], minimum: Float, coarse: Float?, regional: Float?) {
+        let bands: [(Float, Float, NSPredicate?)]
+        if let coarse, let regional {
+            bands = [(0, coarse, nil), (coarse, 10, NSPredicate(format: "overviewFloor < 2")),
+                     (10, regional, nil), (regional, 13, NSPredicate(format: "overviewFloor IN {0, 2}")),
+                     (13, 24, nil)]
+        } else if let coarse {
+            bands = [(0, coarse, nil), (coarse, 10, NSPredicate(format: "overviewFloor < 2")), (10, 24, nil)]
+        } else if let regional {
+            bands = [(0, regional, nil), (regional, 13, NSPredicate(format: "overviewFloor IN {0, 2}")), (13, 24, nil)]
+        } else {
+            bands = [(0, 24, nil)]
+        }
+        for (index, band) in bands.enumerated() where max(band.0, minimum) < band.1 {
+            let layer = MLNLineStyleLayer(identifier: "wzdf-\(id)-\(index)", source: source)
+            if let mask = band.2 {
+                layer.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [predicate, mask])
+            } else {
+                layer.predicate = predicate
+            }
+            layer.minimumZoomLevel = max(band.0, minimum)
+            layer.maximumZoomLevel = band.1
+            layer.lineJoin = NSExpression(forConstantValue: "round")
+            layer.lineCap = NSExpression(forConstantValue: "round")
+            layer.lineColor = NSExpression(forConstantValue: color)
             layer.lineWidth = NSExpression(forMLNInterpolating: .zoomLevelVariable, curveType: .linear,
-                                           parameters: nil, stops: NSExpression(forConstantValue: stroke))
+                                           parameters: nil, stops: NSExpression(forConstantValue: widths))
             style.addLayer(layer)
         }
     }
 
-    private static func addLabels(_ roads: [WZDFRoad], to style: MLNStyle, night: Bool) -> WZDFNumberLabels {
+    private struct OverviewBand: Decodable {
+        let minimum: Float
+        let cells: Set<String>
+    }
+
+    private static let overviewCoverage: [String: [String: OverviewBand]] = {
+        guard let url = Bundle.main.url(forResource: "BusPilotOverviewCoverage", withExtension: "json"),
+              let data = try? Data(contentsOf: url)
+        else { return [:] }
+        return (try? JSONDecoder().decode([String: [String: OverviewBand]].self, from: data)) ?? [:]
+    }()
+
+    private static func overlapFloor(_ road: WZDFRoad, level: Int, coverage: [String: OverviewBand]) -> Int {
+        guard !coverage.isEmpty else { return 0 }
+        // Only major classes drawn for an entire overview band suppress matching detail.
+        let groups: [UInt8: String] = [1: "Freeways", 2: "Primary", 3: "Highways",
+                                       4: "Ramps", 5: "Secondary", 6: "Secondary", 7: "Streets"]
+        guard let group = groups[road.kind] else { return 0 }
+        var flags = 0
+        for (scale, size, flag) in [(1, 40_000, 1), (2, 160_000, 2)] {
+            let key = "\(scale)-\(level)-\(group)"
+            guard let cells = coverage[key]?.cells else { continue }
+            let covered = road.vertices.allSatisfy { point in
+                let x = (Int(point.lonMicro) + 180_000_000) / size
+                let y = (Int(point.latMicro) + 90_000_000) / size
+                return cells.contains("\(x),\(y)")
+            }
+            if covered { flags += flag }
+        }
+        return flags
+    }
+
+    private static func addLabels(_ roads: [WZDFRoad], to style: MLNStyle, night: Bool, floor: Float) -> WZDFNumberLabels {
         var numbers: [WZDFNumberLabels.Entry] = []
         var streetPins: [MLNPointFeature] = []
         var registered: [String: String] = [:]
