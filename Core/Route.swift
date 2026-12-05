@@ -25,6 +25,20 @@ struct Maneuver: Codable, Identifiable, Sendable {
     var laneGuide: LaneGuide? = nil
 
     var displayInstruction: String { hebrewOnly(instruction) }
+    var compactInstruction: String {
+        if roundaboutExit != nil { return "צא מהכיכר" }
+        let text = displayInstruction
+        if let stop = text.firstIndex(of: ".") { return String(text[..<stop]) }
+        return text
+    }
+    var junctionKind: JunctionKind? {
+        switch type {
+        case 9...16, 22...24, 37, 38: .street
+        case 17...21, 25: .exit
+        case 26, 27: .roundabout
+        default: nil
+        }
+    }
     var advanceInstruction: String { hebrewOnly(alertSpeech ?? instruction) }
     var spokenInstruction: String { hebrewOnly(turnSpeech) }
 
@@ -54,6 +68,23 @@ struct LaneGuide: Codable, Equatable, Sendable {
 
     let beginMeters: Double
     let lanes: [Lane]
+
+    static let supportedIndications: Set<String> = [
+        "left", "right", "slight left", "slight right", "sharp left", "sharp right", "straight", "uturn"
+    ]
+
+    var isComplete: Bool {
+        lanes.count >= 2 && lanes.contains(where: { $0.active && $0.valid })
+            && lanes.allSatisfy { lane in
+                !lane.indications.isEmpty && lane.indications.allSatisfy(Self.supportedIndications.contains)
+                    && (!lane.active || lane.valid)
+            }
+    }
+
+    func isVisible(at progress: Double, turnMeters: Double, speed: Double, kind: JunctionKind) -> Bool {
+        isComplete && progress >= beginMeters && progress <= turnMeters
+            && turnMeters - progress <= kind.approachDistance(at: speed)
+    }
 }
 
 struct InstructionSection: Codable, Sendable {

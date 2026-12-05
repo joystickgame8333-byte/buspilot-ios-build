@@ -55,7 +55,7 @@ func verifyFixedLocalReplay(_ map: WZDFRoadMap, routeURL: URL) throws {
     let official = try JSONDecoder().decode(BusRoute.self, from: Data(contentsOf: routeURL))
     let reference = RoutePath(official.geometry)
     for course in FixedCourse.allCases {
-        var replay = try FixedRouteReplay(course: course, map: map)
+        var replay = try FixedRouteReplay(course: course, map: map, official: official)
         let path = replay.tracker.route.path
         let kinds = replay.tracker.route.maneuvers.map(\.kind)
         if course == .roundabout {
@@ -76,6 +76,7 @@ func verifyFixedLocalReplay(_ map: WZDFRoadMap, routeURL: URL) throws {
             offset += 4
         }
         require(maxDistance <= 30, "WZDF course exceeds 30 m from the official geometry: \(maxDistance)")
+        var sawLanes = false
         var sawDeviation = false
         var sawRecovery = false
         var tracked = 0
@@ -86,11 +87,19 @@ func verifyFixedLocalReplay(_ map: WZDFRoadMap, routeURL: URL) throws {
             let traveledBefore = replay.traveled
             replay.tick(pitched: true)
             steps = i + 1
+            if let guide = replay.laneGuide {
+                require(course == .city && guide.lanes.map(\.valid) == [false, false, false, true]
+                        && replay.tracker.next?.maneuver.street == "הצבי",
+                        "Only the verified approach and outbound WZDF edge can show the four-lane plate")
+                sawLanes = true
+            }
             if replay.tracker.phase == .offRoute { sawDeviation = true }
             if replay.tracker.phase == .tracking {
+                let focus = replay.tracker.junctionCue(speed: replay.sample?.speed ?? 0)
                 let next = DriveCamera(course: replay.tracker.match?.bearing ?? 0, path: path,
                                        progress: replay.tracker.progress, speed: replay.sample?.speed ?? 0,
-                                       remaining: replay.tracker.next?.remaining, pitched: true, elapsed: 0.35, previous: camera)
+                                       remaining: focus.map { $0.meters - replay.tracker.progress },
+                                       pitched: true, elapsed: 0.35, previous: camera, junction: focus?.kind ?? .street)
                 require((185...775).contains(next.altitude) && (40...58).contains(next.pitch), "Camera framing left bounds")
                 if let camera {
                     require(angularDifference(next.heading, camera.heading) <= 41, "Camera jumped between replay samples")
@@ -106,8 +115,9 @@ func verifyFixedLocalReplay(_ map: WZDFRoadMap, routeURL: URL) throws {
         }
         print("FIXED \(course.rawValue) phase=\(replay.tracker.phase) length=\(path.length) GTFS worst=\(maxDistance) "
               + "progressError=\(maxProgressError) tracked=\(tracked)/\(steps) deviation=\(sawDeviation) recovery=\(sawRecovery) "
-              + "maneuvers=\(kinds.map(\.rawValue).joined(separator: ","))")
+              + "verifiedLanePlate=\(sawLanes) maneuvers=\(kinds.map(\.rawValue).joined(separator: ","))")
         require(replay.tracker.phase == .arrived && maxProgressError <= 9 && tracked >= 12, "Real WZDF replay must finish with bounded progress error")
+        require(sawLanes == (course == .city) && replay.laneGuide == nil, "Lane plate must appear only on the audited approach and clear at arrival")
         require(course == .city || (sawDeviation && sawRecovery), "Expected detection and recovery on the real alternate branch")
     }
 }

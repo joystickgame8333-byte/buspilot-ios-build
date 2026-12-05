@@ -48,6 +48,8 @@ struct DriverMap: UIViewRepresentable {
         private var returnSource: MLNShapeSource?
         private var gapSource: MLNShapeSource?
         private var maneuverSource: MLNShapeSource?
+        private var junctionSource: MLNShapeSource?
+        private var lastJunction: Double?
         private var lastManeuverPoint: Point?
         private var lastProgress = -1.0
         private var lastVisits = -1
@@ -93,6 +95,7 @@ struct DriverMap: UIViewRepresentable {
                 returnSource = nil
                 gapSource = nil
                 maneuverSource = nil
+                junctionSource = nil
                 numberLabels = nil
                 if map.styleURL == styleURL { map.reloadStyle(nil) }
                 else { map.styleURL = styleURL }
@@ -103,6 +106,8 @@ struct DriverMap: UIViewRepresentable {
                 visibleStops = []
                 stops = model.fixedReplay == nil ? model.displayedRoute?.stops.map(StopPin.init) ?? [] : []
                 routeID = displayedID
+                lastJunction = nil
+                junctionSource?.shape = nil
                 needRouteRedraw = true
             }
             updateGeometry(map)
@@ -121,6 +126,8 @@ struct DriverMap: UIViewRepresentable {
             returnSource = style.source(withIdentifier: "pilot-rejoin") as? MLNShapeSource
             gapSource = style.source(withIdentifier: "pilot-unverified") as? MLNShapeSource
             maneuverSource = style.source(withIdentifier: "pilot-maneuver") as? MLNShapeSource
+            junctionSource = style.source(withIdentifier: "pilot-junction") as? MLNShapeSource
+            lastJunction = nil
             needRouteRedraw = true
             lastProgress = -1
             lastRecoveryPoints = []
@@ -219,6 +226,18 @@ struct DriverMap: UIViewRepresentable {
                 }
                 lastManeuverPoint = maneuver
             }
+            let replay = model.fixedReplay
+            let junction = replay.flatMap { $0.tracker.junctionCue(speed: $0.sample?.speed ?? 0) }
+            if junction?.meters != lastJunction, let junctionSource {
+                if let junction, let path = replay?.tracker.route.path {
+                    // This is the connected WZDF roadway centerline.
+                    let bounds = max(0, junction.meters - 4)...min(path.length, junction.meters + 42)
+                    junctionSource.shape = line(path.slice(bounds))
+                } else {
+                    junctionSource.shape = nil
+                }
+                lastJunction = junction?.meters
+            }
         }
 
         private func updateBus(_ map: MLNMapView) {
@@ -265,16 +284,23 @@ struct DriverMap: UIViewRepresentable {
             }
             if let replay = model.fixedReplay {
                 if let fix = replay.sample, let match = replay.tracker.match {
-                    followDrive(map, point: match.point, fix: fix, course: match.bearing,
-                                path: replay.tracker.route.path, progress: replay.tracker.progress,
-                                remaining: replay.tracker.next?.remaining, pitchChanged: pitchChanged)
+                    let tracking = replay.tracker.phase == .tracking || replay.tracker.phase == .arrived
+                    if !tracking, let point = model.displayedPosition {
+                        followDrive(map, point: point, fix: fix, course: fix.course ?? match.bearing,
+                                    path: nil, progress: replay.tracker.progress, junction: nil,
+                                    pitchChanged: pitchChanged)
+                    } else {
+                        followDrive(map, point: match.point, fix: fix, course: match.bearing,
+                                    path: replay.tracker.route.path, progress: replay.tracker.progress,
+                                    junction: replay.tracker.junctionCue(speed: fix.speed), pitchChanged: pitchChanged)
+                    }
                 }
                 return
             }
             if model.isTrip, let fix = model.sample, let point = model.displayedPosition {
                 followDrive(map, point: point, fix: fix, course: model.heading,
                             path: model.tracker?.matched == nil ? nil : model.cameraPath,
-                            progress: model.cameraProgress, remaining: model.instructionDistance,
+                            progress: model.cameraProgress, junction: model.junctionCue,
                             pitchChanged: pitchChanged)
                 return
             }
@@ -313,7 +339,7 @@ struct DriverMap: UIViewRepresentable {
         }
 
         private func followDrive(_ map: MLNMapView, point: Point, fix: LocationSample, course: Double,
-                                 path: RoutePath?, progress: Double, remaining: Double?, pitchChanged: Bool) {
+                                 path: RoutePath?, progress: Double, junction: JunctionCue?, pitchChanged: Bool) {
             guard model.following else {
                 if pitchChanged {
                     let current = map.camera
@@ -329,8 +355,8 @@ struct DriverMap: UIViewRepresentable {
             cameraRequest = model.cameraRequest
             smoothedHeading = model.heading
             let camera = DriveCamera(course: course, path: path, progress: progress, speed: fix.speed,
-                                     remaining: remaining, pitched: pitched, elapsed: dt,
-                                     previous: first ? nil : drivingFrame)
+                                     remaining: junction.map { $0.meters - progress }, pitched: pitched, elapsed: dt,
+                                     previous: first ? nil : drivingFrame, junction: junction?.kind ?? .street)
             drivingFrame = camera
             let next = MLNMapCamera(lookingAtCenter: point.coordinate, altitude: camera.altitude,
                                     pitch: camera.pitch, heading: camera.heading)
@@ -353,7 +379,8 @@ struct DriverMap: UIViewRepresentable {
             let traveled = MLNShapeSource(identifier: "pilot-traveled", shape: nil, options: nil)
             let rejoin = MLNShapeSource(identifier: "pilot-rejoin", shape: nil, options: nil)
             let unverified = MLNShapeSource(identifier: "pilot-unverified", shape: nil, options: nil)
-            [itinerary, traveled, rejoin, unverified].forEach(style.addSource)
+            let junction = MLNShapeSource(identifier: "pilot-junction", shape: nil, options: nil)
+            [itinerary, traveled, rejoin, unverified, junction].forEach(style.addSource)
             let active = night ? UIColor(red: 0.74, green: 0.60, blue: 1.0, alpha: 1)
                 : UIColor(red: 0.39, green: 0.21, blue: 0.82, alpha: 1)
             let traveledColor = UIColor(red: 0.47, green: 0.43, blue: 0.57, alpha: 1)
@@ -366,7 +393,9 @@ struct DriverMap: UIViewRepresentable {
                                                ("pilot-line", itinerary, active, 7.5),
                                                ("pilot-done", traveled, traveledColor, 7.0),
                                                ("pilot-gaps", unverified, UIColor.systemPink, 5.0),
-                                               ("pilot-alternate", rejoin, UIColor.systemOrange, 6.0)] {
+                                               ("pilot-alternate", rejoin, UIColor.systemOrange, 6.0),
+                                               ("pilot-junction-outline", junction, border, 13.0),
+                                               ("pilot-junction-branch", junction, active, 9.0)] {
                 let layer = MLNLineStyleLayer(identifier: id, source: source)
                 layer.lineColor = NSExpression(forConstantValue: color)
                 layer.lineWidth = NSExpression(forMLNInterpolating: .zoomLevelVariable, curveType: .linear,

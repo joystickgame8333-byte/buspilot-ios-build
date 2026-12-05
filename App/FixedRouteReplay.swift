@@ -34,8 +34,9 @@ struct FixedRouteReplay {
     private let branch: RoutePath?
     private let branchAt: Double?
     let hasLaneMetadata: Bool
+    private let auditedLanes: (meters: Double, guide: LaneGuide)?
 
-    init(course: FixedCourse, map: WZDFRoadMap) throws {
+    init(course: FixedCourse, map: WZDFRoadMap, official: BusRoute? = nil) throws {
         self.course = course
         let roads = map.roads.compactMap { road -> FixedRoad? in
             guard let topology = road.topology, topology.key.tile == course.tile else { return nil }
@@ -48,6 +49,7 @@ struct FixedRouteReplay {
         hasLaneMetadata = roads.contains { courseIDs.contains($0.id) && ($0.laneCode ?? 0) != 0 }
         let route = try FixedRoute(roads: roads, legs: course.legs)
         tracker = FixedRouteTracker(route: route)
+        auditedLanes = course == .city && official?.id == "28085" ? Self.bindLanes(route, official: official) : nil
         if course == .roundabout, let edge = roads.first(where: { $0.id == 0 && $0.forward && $0.backward }),
            let junction = edge.path.points.last {
             branch = RoutePath(Array(edge.path.points.reversed()))
@@ -56,6 +58,40 @@ struct FixedRouteReplay {
             branch = nil
             branchAt = nil
         }
+    }
+
+    private static func bindLanes(_ route: FixedRoute, official: BusRoute?) -> (Double, LaneGuide)? {
+        guard let official else { return nil }
+        let reference = RoutePath(official.geometry)
+        let guides = official.sections.flatMap(\.maneuvers).filter { $0.type == 10 && $0.laneGuide?.isComplete == true }
+        for turn in guides {
+            guard let guide = turn.laneGuide else { continue }
+            let path = route.path
+            for junction in route.maneuvers where junction.kind == .right {
+                guard junction.meters >= 22, path.length - junction.meters >= 22,
+                      path.position(at: junction.meters).distance(to: reference.position(at: turn.meters)) <= 12
+                else { continue }
+                let before = route.path.position(at: junction.meters - 22)
+                let after = route.path.position(at: junction.meters + 22)
+                guard let entry = reference.project(before, from: turn.meters - 55, to: turn.meters - 5),
+                      let exit = reference.project(after, from: turn.meters + 5, to: turn.meters + 55),
+                      entry.offset <= 11, exit.offset <= 11,
+                      angularDifference(path.bearing(at: junction.meters - 22), entry.bearing) <= 28,
+                      angularDifference(path.bearing(at: junction.meters + 22), exit.bearing) <= 28
+                else { continue }
+                return (junction.meters, LaneGuide(beginMeters: max(0, junction.meters - (turn.meters - guide.beginMeters)),
+                                                  lanes: guide.lanes))
+            }
+        }
+        return nil
+    }
+
+    var laneGuide: LaneGuide? {
+        guard let auditedLanes, tracker.next?.maneuver.meters == auditedLanes.meters,
+              auditedLanes.guide.isVisible(at: tracker.progress, turnMeters: auditedLanes.meters,
+                                           speed: sample?.speed ?? 0, kind: .street)
+        else { return nil }
+        return auditedLanes.guide
     }
 
     var canArmBranch: Bool { branchAt.map { traveled + 5 < $0 } == true && !branchArmed && !branchUsed }

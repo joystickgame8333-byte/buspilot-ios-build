@@ -134,10 +134,29 @@ final class DriverModel {
         return (recovery?.path ?? tracker?.path)?.position(at: maneuver.meters)
     }
     var laneGuide: LaneGuide? {
-        guard let guide = nextInstruction?.laneGuide, let tracker,
-              tracker.matched != nil, tracker.progress >= guide.beginMeters, recovery == nil
+        guard let maneuver = nextInstruction, let guide = maneuver.laneGuide, let tracker,
+              let match = tracker.matched, match.offset <= 10,
+              abs(match.meters - tracker.progress) <= 8, recovery == nil,
+              guide.isVisible(at: tracker.progress, turnMeters: maneuver.meters,
+                              speed: sample?.speed ?? 0, kind: maneuver.junctionKind ?? .street)
         else { return nil }
         return guide
+    }
+
+    var junctionCue: JunctionCue? {
+        guard let sample else { return nil }
+        if let recovery {
+            let cues = recovery.maneuvers.compactMap { turn in
+                turn.junctionKind.map { JunctionCue(meters: turn.meters, kind: $0) }
+            }
+            return JunctionCue.strongest(cues, progress: recoveryAlong, speed: sample.speed)
+        }
+        guard let tracker, tracker.phase == .onRoute, tracker.matched != nil,
+              let section = tracker.activeSection else { return nil }
+        let cues = section.maneuvers.compactMap { turn in
+            turn.junctionKind.map { JunctionCue(meters: turn.meters, kind: $0) }
+        }
+        return JunctionCue.strongest(cues, progress: tracker.progress, speed: sample.speed)
     }
 
     func showRoute() {
@@ -197,7 +216,8 @@ final class DriverModel {
     }
 
     func startFixedReplay(_ course: FixedCourse) -> Bool {
-        guard let map = localRoads.map, var replay = try? FixedRouteReplay(course: course, map: map) else {
+        let official = routes.first { $0.id == "28085" }
+        guard let map = localRoads.map, var replay = try? FixedRouteReplay(course: course, map: map, official: official) else {
             fixedError = "נתוני הכבישים למקטע אינם זמינים במפה המקומית"
             return false
         }
@@ -232,7 +252,7 @@ final class DriverModel {
     func armFixedDeviation() { fixedReplay?.armBranch() }
 
     private func firstLaneApproach(_ route: BusRoute) -> LaneGuide? {
-        route.sections.lazy.flatMap(\.maneuvers).compactMap(\.laneGuide).first
+        route.sections.lazy.flatMap(\.maneuvers).compactMap(\.laneGuide).first { $0.isComplete }
     }
 
     private func prepareReplay(to target: Double, route: BusRoute) {

@@ -23,6 +23,25 @@ let laneTurn = laneTurns[0]
 check(laneTurn.laneGuide?.lanes.map(\.active) == [false, false, false, true],
       "Jerusalem approach must preserve the physical left-to-right lane order")
 check(laneTurn.displayInstruction.contains("הצבי"), "Lane data is assigned to the wrong maneuver")
+let verifiedGuide = laneTurn.laneGuide!
+check(verifiedGuide.isVisible(at: laneTurn.meters - 130, turnMeters: laneTurn.meters, speed: 17, kind: .street)
+      && !verifiedGuide.isVisible(at: laneTurn.meters - 130, turnMeters: laneTurn.meters, speed: 6, kind: .street)
+      && !verifiedGuide.isVisible(at: laneTurn.meters + 2, turnMeters: laneTurn.meters, speed: 17, kind: .street),
+      "Show lane guidance earlier at speed and clear it immediately after the turn")
+let usable = LaneGuide.Lane(indications: ["straight", "slight right"], active: true, valid: true)
+let unsuitable = LaneGuide.Lane(indications: ["left"], active: false, valid: false)
+for laneCount in [2, 3, 4, 5, 6, 8] {
+    let guide = LaneGuide(beginMeters: 20, lanes: Array(repeating: unsuitable, count: laneCount - 1) + [usable])
+    check(guide.isComplete && guide.lanes.count == laneCount, "Preserve each known lane and its directions")
+}
+let unknown = LaneGuide.Lane(indications: ["none"], active: false, valid: false)
+check(!LaneGuide(beginMeters: 0, lanes: [unknown, usable]).isComplete, "Unknown lanes must suppress the entire strip")
+check(JunctionKind.exit.approachDistance(at: 24) > JunctionKind.street.approachDistance(at: 24)
+      && JunctionKind.roundabout.focus(distance: 0, speed: 12) == 1
+      && JunctionKind.roundabout.focus(distance: -14, speed: 12) < 1
+      && JunctionKind.roundabout.focus(distance: -30, speed: 12) == 0,
+      "Junction focus must start early and fade on departure")
+
 check(route.unverifiedIntervals(length: RoutePath(route.geometry).length).contains(where: { $0.contains(5_100) }),
       "The restricted roundabout approach must remain visibly unverified")
 check(route.stops[0].name == "בית רומנו" && route.destination == "ירושלים",

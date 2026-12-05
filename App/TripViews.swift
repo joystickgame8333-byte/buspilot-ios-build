@@ -4,6 +4,13 @@ struct ManeuverCard: View {
     let model: DriverModel
 
     var body: some View {
+        VStack(spacing: 5) {
+            maneuver
+            if let guide = model.laneGuide { LaneStrip(guide: guide) }
+        }
+    }
+
+    private var maneuver: some View {
         HStack(alignment: .center, spacing: 13) {
             Image(systemName: symbol)
                 .font(.system(size: 28, weight: .bold))
@@ -30,9 +37,6 @@ struct ManeuverCard: View {
                         .background(Palette.mint, in: Capsule())
                         .accessibilityIdentifier("roundabout-exit")
                 }
-                if let guide = model.laneGuide {
-                    LaneStrip(guide: guide)
-                }
                 if model.mode == .simulation {
                     Text("סימולציה").font(.caption2.weight(.semibold)).foregroundStyle(Palette.mint)
                         .accessibilityIdentifier("simulation-status")
@@ -50,7 +54,7 @@ struct ManeuverCard: View {
     }
 
     private var headline: String {
-        if let turn = model.nextInstruction { return turn.displayInstruction }
+        if let turn = model.nextInstruction { return turn.compactInstruction }
         switch model.tracker?.phase {
         case .arrived: return "הגעת לתחנה הסופית"
         case .offRoute: return "חרגת ממסלול הקו"
@@ -83,38 +87,59 @@ struct ManeuverCard: View {
     }
 }
 
-private struct LaneStrip: View {
+struct LaneStrip: View {
     let guide: LaneGuide
 
     var body: some View {
-        HStack(spacing: 4) {
-            ForEach(Array(guide.lanes.enumerated()), id: \.offset) { index, lane in
-                HStack(spacing: 1) {
-                    ForEach(lane.indications, id: \.self) { indication in
-                        Image(systemName: symbol(indication))
+        VStack(spacing: 4) {
+            let indexes = guide.lanes.indices
+            ForEach(Array(stride(from: 0, to: indexes.count, by: 6)), id: \.self) { start in
+                HStack(spacing: 4) {
+                    ForEach(start..<min(start + 6, indexes.count), id: \.self) { index in
+                        laneCell(guide.lanes[index], index: index)
                     }
                 }
-                .font(.system(size: 15, weight: .bold))
-                .padding(.horizontal, 5)
-                .frame(minWidth: 27, minHeight: 32)
-                .foregroundStyle(lane.active ? Palette.mint : .white.opacity(lane.valid ? 0.85 : 0.43))
-                .background(.white.opacity(lane.active ? 0.16 : 0.06), in: RoundedRectangle(cornerRadius: 7))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("נתיב \(index + 1) משמאל")
-                .accessibilityValue(lane.active ? "מומלץ" : (lane.valid ? "אפשרי" : "אינו מוביל לפנייה"))
             }
         }
+        .padding(6)
+        .background(Palette.ink, in: RoundedRectangle(cornerRadius: 15))
         .environment(\.layoutDirection, .leftToRight)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("הכוונת נתיבים")
+        .accessibilityLabel("הכוונת נתיבים, \(guide.lanes.count) נתיבים")
         .accessibilityIdentifier("verified-lanes")
     }
 
-    private func symbol(_ indication: String) -> String {
-        if indication.contains("left") { return "arrow.turn.up.left" }
-        if indication.contains("right") { return "arrow.turn.up.right" }
-        if indication == "uturn" { return "arrow.uturn.left" }
-        return "arrow.up"
+    private func laneCell(_ lane: LaneGuide.Lane, index: Int) -> some View {
+        let eligible = lane.valid
+        let tint = eligible ? Color(red: 0.85, green: 0.75, blue: 1) : Color(white: 0.71)
+        return HStack(spacing: 2) {
+            ForEach(Array(lane.indications.enumerated()), id: \.offset) { _, direction in
+                Image(systemName: directionInfo(direction).icon)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 15, maxHeight: 16)
+            }
+        }
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, minHeight: 36)
+        .foregroundStyle(tint)
+        .background(eligible ? Color(red: 0.31, green: 0.16, blue: 0.59) : .white.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("נתיב \(index + 1) משמאל")
+        .accessibilityValue((lane.active ? "מומלץ" : (eligible ? "אפשרי" : "אינו מוביל לפנייה")))
+        .accessibilityHint(lane.indications.map { directionInfo($0).label }.joined(separator: ", "))
+    }
+
+    private func directionInfo(_ indication: String) -> (icon: String, label: String) {
+        switch indication {
+        case "left", "sharp left": ("arrow.turn.up.left", "שמאלה")
+        case "right", "sharp right": ("arrow.turn.up.right", "ימינה")
+        case "slight left": ("arrow.up.left", "מעט שמאלה")
+        case "slight right": ("arrow.up.right", "מעט ימינה")
+        case "uturn": ("arrow.uturn.left", "פרסה")
+        default: ("arrow.up", "ישר")
+        }
     }
 }
 

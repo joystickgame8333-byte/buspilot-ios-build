@@ -30,6 +30,13 @@ struct FixedManeuver: Identifiable {
     let kind: Kind
     let street: String?
     var id: Double { meters }
+    var junctionKind: JunctionKind {
+        switch kind {
+        case .enterRoundabout, .exitRoundabout: .roundabout
+        case .junction: .exit
+        case .left, .right: .street
+        }
+    }
 }
 
 struct FixedRoute {
@@ -116,6 +123,12 @@ struct FixedRouteTracker {
         return (maneuver, max(0, maneuver.meters - progress))
     }
 
+    func junctionCue(speed: Double) -> JunctionCue? {
+        guard phase == .tracking else { return nil }
+        return JunctionCue.strongest(route.maneuvers.lazy.map { JunctionCue(meters: $0.meters, kind: $0.junctionKind) },
+                                     progress: progress, speed: speed)
+    }
+
     mutating func ingest(_ fix: LocationSample) {
         guard phase != .arrived, fix.time.isFinite, fix.time > (lastTime ?? -.infinity)
         else { return }
@@ -140,6 +153,11 @@ struct FixedRouteTracker {
         }
 
         let tolerance = max(3, fix.accuracy * 0.55)
+        let passedTolerance = max(4, fix.accuracy * 0.8)
+        if phase == .tracking, candidate.meters < progress - passedTolerance, candidate.offset > passedTolerance {
+            miss(ambiguous: true)
+            return
+        }
         var stronger = false
         var unclear = false
         for road in route.roads {
