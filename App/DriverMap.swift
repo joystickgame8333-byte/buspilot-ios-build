@@ -185,13 +185,17 @@ struct DriverMap: UIViewRepresentable {
 
         private func updateGeometry(_ map: MLNMapView) {
             if needRouteRedraw, let destinationSource {
-                destinationSource.shape = line(model.fixedReplay?.tracker.route.path.points
-                                               ?? model.displayedRoute?.geometry ?? [])
-                if model.fixedReplay == nil, let route = model.displayedRoute {
+                if let replay = model.fixedReplay {
+                    destinationSource.shape = line(replay.tracker.route.path.points)
+                    gapSource?.shape = nil
+                } else if let route = model.displayedRoute {
                     let path = RoutePath(route.geometry)
-                    let gaps = route.unverifiedIntervals(length: path.length).compactMap { line(path.slice($0)) }
-                    gapSource?.shape = gaps.isEmpty ? nil : MLNShapeCollectionFeature(shapes: gaps)
+                    let bands = route.sections.map { $0.start...$0.end }
+                    destinationSource.shape = traces(path, within: bands, upTo: path.length)
+                    gapSource?.shape = traces(path, within: route.unverifiedIntervals(length: path.length),
+                                              upTo: path.length)
                 } else {
+                    destinationSource.shape = nil
                     gapSource?.shape = nil
                 }
                 needRouteRedraw = false
@@ -199,8 +203,14 @@ struct DriverMap: UIViewRepresentable {
             let progress = model.fixedReplay?.tracker.progress ?? model.tracker?.progress ?? 0
             if let progressSource, abs(lastProgress - progress) > 3 || (progress == 0 && lastProgress != 0)
                 || model.tracker?.phase == .arrived && progress != lastProgress {
-                progressSource.shape = line((model.fixedReplay?.tracker.route.path ?? model.tracker?.path)?
-                    .prefix(to: progress) ?? [])
+                if let replay = model.fixedReplay {
+                    progressSource.shape = line(replay.tracker.route.path.prefix(to: progress))
+                } else if let tracker = model.tracker {
+                    progressSource.shape = traces(tracker.path, within: tracker.route.sections.map { $0.start...$0.end },
+                                                  upTo: progress)
+                } else {
+                    progressSource.shape = nil
+                }
                 lastProgress = progress
             }
             let visits = model.tracker?.visits ?? 0
@@ -365,6 +375,15 @@ struct DriverMap: UIViewRepresentable {
                           animationTimingFunction: CAMediaTimingFunction(name: first ? .easeInEaseOut : .linear),
                           edgePadding: UIEdgeInsets(top: inset, left: 0, bottom: 0, right: 0),
                           completionHandler: nil)
+        }
+
+        private func traces(_ path: RoutePath, within bands: [ClosedRange<Double>], upTo progress: Double) -> MLNShape? {
+            let shapes = bands.compactMap { band -> MLNPolylineFeature? in
+                let end = min(band.upperBound, progress)
+                guard end > band.lowerBound else { return nil }
+                return line(path.slice(band.lowerBound...end))
+            }
+            return shapes.isEmpty ? nil : MLNShapeCollectionFeature(shapes: shapes)
         }
 
         private func line(_ points: [Point]) -> MLNPolylineFeature? {
