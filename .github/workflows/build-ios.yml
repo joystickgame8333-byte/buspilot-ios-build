@@ -54,7 +54,21 @@ jobs:
           if test -f "$RUNNER_TEMP/ui.xcresult/Info.plist"; then
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/ui.xcresult" --output-path "$RUNNER_TEMP/evidence"
             xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/ui.xcresult" --compact > "$RUNNER_TEMP/evidence/summary.json"
-            find "$RUNNER_TEMP/evidence" -type f -name '*.mp4' -delete
+            python3 - "$RUNNER_TEMP/evidence" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          evidence = Path(sys.argv[1])
+          manifest = evidence / "manifest.json"
+          keep = set()
+          if manifest.exists():
+              for test in json.loads(manifest.read_bytes()):
+                  if "testFixedRouteLab" in test.get("testIdentifier", ""):
+                      keep.update(item.get("exportedFileName") for item in test["attachments"])
+          for recording in evidence.glob("*.mp4"):
+              if recording.name not in keep:
+                  recording.unlink()
+          PY
           fi
       - uses: actions/upload-artifact@v4
         if: always()

@@ -24,6 +24,14 @@ final class BusPilotUITests: XCTestCase {
                                                object: app.buttons["map-display"])
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
         capture(app, name: "14-fixed-route-synthetic-night")
+        chooseMapControl(in: app, title: "תצוגה תלת־ממדית")
+        app.buttons["fixed-replay-options"].tap()
+        let resume = app.buttons["pause-fixed-replay"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 6))
+        resume.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let completed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "הושלם"),
+                                                   object: app.staticTexts["fixed-match-status"])
+        XCTAssertEqual(XCTWaiter.wait(for: [completed], timeout: 24), .completed)
         app.buttons["close-fixed-replay"].tap()
         XCTAssertTrue(app.buttons["open-search"].waitForExistence(timeout: 8))
     }
