@@ -72,7 +72,7 @@ def records(data, pattern):
     return layout.iter_unpack(data[:len(data) // layout.size * layout.size])
 
 
-def inventory(database):
+def inventory(database, detail_cells=None):
     layouts = {}
     details = set()
     levels = {}
@@ -99,6 +99,8 @@ def inventory(database):
                         and 0 < shapes[shape][1] < len(shapes) - shape))
                    for i,(a,b,shape,_) in enumerate(records(section(9), "<HHhH"))):
                 details.add(((west + 180_000_000) // 10_000, (south + 90_000_000) // 10_000))
+    if detail_cells is not None:
+        detail_cells.update(details)
     places = []
     for name, lat, lon in PLACES:
         x, y = int((lon + 180)*100), int((lat + 90)*100)
@@ -179,7 +181,7 @@ def lua_thickness(structure, group):
     return stops
 
 
-def make_style(template, groups, schema, structure, latitude, palette):
+def make_style(template, groups, schema, structure, latitude, palette, detail_cells=None):
     style = json.loads(template)
     features = []
     values = schema_values(schema)
@@ -210,9 +212,46 @@ def make_style(template, groups, schema, structure, latitude, palette):
         style["layers"].append(dict(id=ident, type="line", source="wzdf-overview", minzoom=low, maxzoom=high,
             filter=["==", "group", ident], layout={"line-cap": "round", "line-join": "round"},
             paint={"line-color": color, "line-width": expression if len(stops) >= 2 else width}))
+    if detail_cells is not None:
+        add_uncovered_detail_fallback(style, groups, features, detail_cells, palette)
     style["sources"]["wzdf-overview"] = dict(type="geojson", tolerance=0,
         data=dict(type="FeatureCollection",features=features))
     return json.dumps(style,separators=(",",":")).encode()
+
+
+def add_uncovered_detail_fallback(style, groups, features, detail_cells, palette):
+    """Keep original regional lines visible past z13 only in cells without detailed roads."""
+    def cell(point):
+        return int((point[0] + 180) * 100 + 1e-6), int((point[1] + 90) * 100 + 1e-6)
+
+    for (scale, elevation, group), lines in sorted(groups.items()):
+        if scale != 1:
+            continue
+        visible = []
+        for line in lines:
+            chain = []
+            for a, b in zip(line, line[1:]):
+                # Greatly separated endpoints may cross a cell with data. Do not
+                # use regional fallback for those chords at close zooms.
+                same_cell = cell(a) == cell(b) and cell(a) not in detail_cells
+                if not same_cell and len(chain) > 1:
+                    visible.append(chain)
+                    chain = []
+                if same_cell:
+                    if not chain:
+                        chain = [a]
+                    chain.append(b)
+            if len(chain) > 1:
+                visible.append(chain)
+        if not visible:
+            continue
+        label = f"overview-fallback-{elevation}-{group}"
+        features.append(dict(type="Feature", properties={"group": label},
+                             geometry=dict(type="MultiLineString", coordinates=visible)))
+        style["layers"].append(dict(id=label, type="line", source="wzdf-overview", minzoom=13,
+                                    filter=["==", "group", label], layout={"line-join": "round"},
+                                    paint={"line-color": f"#{palette[PALETTE_KEYS[group]]:06x}",
+                                           "line-width": 2.5, "line-opacity": 0.65}))
 
 
 def build(base, database, skins, output):
@@ -228,18 +267,20 @@ def build(base, database, skins, output):
             raise ValueError("Missing multiscale geometry")
         changes = {}
         coverage = {}
+        detail_cells = set()
+        map_inventory = inventory(database, detail_cells)
         for mode in ("day","night"):
             name=APP+"WZDF"+mode.title()+".json"
             schema=resources.read("Payload/Waze.app/skins/default/schema_"+mode).decode("utf-8-sig")
             structure = resources.read("Payload/Waze.app/skins/default/skin_structure.main.lua").decode("utf-8-sig")
-            changes[name] = make_style(app.read(name), groups, schema, structure, (bounds[1] + bounds[3]) / 2e6, lua_palette(resources, mode))
+            changes[name] = make_style(app.read(name), groups, schema, structure, (bounds[1] + bounds[3]) / 2e6, lua_palette(resources, mode), detail_cells=detail_cells)
             layers = {layer["id"]: layer for layer in json.loads(changes[name])["layers"]}
             coverage[mode] = {
                 f"{level}-{elevation}-{group}": {"minimum": layer["minzoom"], "cells": sorted(keys)}
                 for (level, elevation, group), keys in cells.items()
                 if (layer := layers.get(f"overview-{level}-{elevation}-{group}"))
             }
-        changes[INVENTORY] = json.dumps(inventory(database), ensure_ascii=False).encode()
+        changes[INVENTORY] = json.dumps(map_inventory, ensure_ascii=False).encode()
         changes[COVERAGE] = json.dumps(coverage, sort_keys=True).encode()
         output.parent.mkdir(parents=True,exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=output.parent,delete=False) as temp:
