@@ -283,6 +283,7 @@ final class BusPilotUITests: XCTestCase {
         let label = app.staticTexts["maneuver-text"]
         XCTAssertTrue(label.waitForExistence(timeout: 10))
         XCTAssertTrue(label.label.contains("יציאה"))
+        XCTAssertTrue(app.descendants(matching: .any)["exit-side"].firstMatch.exists)
         capture(app, name: "15-official-highway-exit")
     }
 

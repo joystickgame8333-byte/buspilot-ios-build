@@ -70,6 +70,14 @@ print("PASS identical DB/ZIP output, failed replacement leaves the saved map usa
 try verifyFixedTrackerControls()
 if expectedRoads > 30_000 {
     try verifyFixedLocalReplay(imported[0], routeURL: urls[2])
+    for url in urls[2...3] {
+        let trip = try JSONDecoder().decode(BusRoute.self, from: Data(contentsOf: url))
+        let path = OfficialRoadMatch.build(trip, map: imported[0])
+        guard let fork = OfficialRoadMatch.road50Exit(route: trip, map: imported[0], path: path),
+              let start = fork.ramp.first else { fatalError("Missing real Road 50 fork for " + trip.id) }
+        require(fork.path.position(at: fork.meters).distance(to: start) < 1, "Road 50 marker must coincide with the ramp")
+        print("PASS Road 50 " + trip.id + " fork at " + String(fork.meters))
+    }
 } else if urls[0].lastPathComponent == "ComponentTestFixed.db" {
     var replay = try FixedRouteReplay(course: .roundabout, map: imported[0])
     for _ in 0..<5 { replay.tick(pitched: true) }

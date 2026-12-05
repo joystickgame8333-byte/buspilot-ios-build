@@ -201,6 +201,40 @@ enum OfficialRoadMatch {
         return verified
     }
 
+    // Surveyed route 381 exits on Road 50. Require directed connectivity and agreement with GTFS on both legs.
+    static func road50Exit(route: BusRoute, map: WZDFRoadMap, path: RoutePath)
+        -> (path: RoutePath, id: String, meters: Double, ramp: [Point])? {
+        let north = route.id == "28085"
+        guard north || route.id == "28084" else { return nil }
+        let tile = north ? 387354174 : 387354176
+        let id = north ? "1-0-19-869" : "0-0-7-162"
+        guard let turn = route.sections.flatMap(\.maneuvers).first(where: { $0.id == id && $0.type == 20 }) else { return nil }
+        func directed(_ line: Int, reverse: Bool) -> (RoutePath, Int, Int, Int)? {
+            guard let road = map.roads.first(where: { $0.topology?.key == .init(tile: tile, line: line) }),
+                  let t = road.topology, reverse ? t.backward : t.forward, road.vertices.count >= 2 else { return nil }
+            let vertices = road.vertices.map { Point(lat: $0.lat, lon: $0.lon) }
+            return (RoutePath(reverse ? Array(vertices.reversed()) : vertices),
+                    reverse ? t.toIndex : t.fromIndex, reverse ? t.fromIndex : t.toIndex, t.level)
+        }
+        guard let incoming = directed(north ? 6 : 9, reverse: !north),
+              let ramp = directed(north ? 10 : 33, reverse: !north),
+              let main = directed(north ? 8 : 10, reverse: north),
+              incoming.2 == ramp.1, main.1 == ramp.1, incoming.3 == ramp.3,
+              let fork = ramp.0.points.first, incoming.0.points.last == fork,
+              main.0.points.first == fork else { return nil }
+        let reference = RoutePath(route.geometry)
+        let band = max(0,turn.meters-220)...min(reference.length,turn.meters+230)
+        guard let node = reference.project(fork, from: band.lowerBound, to: band.upperBound), node.offset <= 10 else { return nil }
+        let approach = incoming.0.slice(max(0,incoming.0.length-105)...incoming.0.length)
+        let departure = ramp.0.slice(0...min(95,ramp.0.length))
+        let road = RoutePath(approach + departure.dropFirst())
+        guard reference.aligned(to: road, within: band) != nil,
+              let aligned = path.aligned(to: road, within: band),
+              let anchor = aligned.project(fork, from: node.meters-15, to: node.meters+15),
+              anchor.offset < 1 else { return nil }
+        return (aligned, id, anchor.meters, departure)
+    }
+
     static func build(_ official: BusRoute, map: WZDFRoadMap) -> RoutePath {
         let reference = RoutePath(official.geometry)
         var grid: [Int: [Double]] = [:]

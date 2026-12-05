@@ -121,6 +121,7 @@ final class DriverModel {
         if let recovery { return recovery.maneuvers.first { $0.meters >= recoveryAlong - 7 } }
         return tracker.matched == nil ? nil : tracker.nextManeuver
     }
+    private(set) var exitBranch: (id: String, points: [Point])?
     var hasRecoveryScenario: Bool {
         route?.id == "28085" && Bundle.main.url(forResource: "SimulationRecovery381", withExtension: "json") != nil
     }
@@ -259,7 +260,7 @@ final class DriverModel {
     }
 
     private func prepareReplay(to target: Double, route: BusRoute) {
-        var replay = TripTracker(route: route, roadPath: tracker?.path)
+        var replay = TripTracker(route: tracker?.route ?? route, roadPath: tracker?.path)
         let path = replay.path
         var fix: LocationSample
         repeat {
@@ -314,7 +315,18 @@ final class DriverModel {
                 path = path.aligned(to: replay.tracker.route.path, within: band) ?? path
             }
         }
-        tracker = TripTracker(route: route, roadPath: path)
+        var visualRoute = route
+        exitBranch = nil
+        if let map = localRoads.map, let exit = OfficialRoadMatch.road50Exit(route: route, map: map, path: path) {
+            for section in visualRoute.sections.indices {
+                if let index = visualRoute.sections[section].maneuvers.firstIndex(where: { $0.id == exit.id }) {
+                    visualRoute.sections[section].maneuvers[index].meters = exit.meters
+                }
+            }
+            path = exit.path
+            exitBranch = (exit.id, exit.ramp)
+        }
+        tracker = TripTracker(route: visualRoute, roadPath: path)
         sample = nil
         guidance = Guidance()
         speechCount = 0

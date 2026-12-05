@@ -6,7 +6,23 @@ struct ManeuverCard: View {
     var body: some View {
         VStack(spacing: 5) {
             maneuver
-            if let guide = model.laneGuide { LaneStrip(guide: guide) }
+            if let guide = model.laneGuide {
+                LaneStrip(guide: guide)
+            } else if let turn = model.nextInstruction, [20, 21].contains(turn.type),
+                      let distance = model.instructionDistance, distance <= 3000 {
+                let right = turn.type == 20
+                HStack {
+                    Image(systemName: right ? "arrow.up.right" : "arrow.up.left")
+                        .environment(\.layoutDirection, .leftToRight)
+                    Text(right ? "היציאה מימין" : "היציאה משמאל").bold()
+                    Spacer()
+                    Text("אין מידע מאומת על נתיבים").font(.caption)
+                }
+                .foregroundStyle(.white)
+                .padding(10)
+                .background(Color(red: 0.30, green: 0.17, blue: 0.51), in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityIdentifier("exit-side")
+            }
         }
     }
 

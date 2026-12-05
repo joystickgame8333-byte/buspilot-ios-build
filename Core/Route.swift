@@ -16,7 +16,7 @@ struct Stop: Codable, Identifiable, Sendable {
 
 struct Maneuver: Codable, Identifiable, Sendable {
     let id: String
-    let meters: Double
+    var meters: Double
     let type: Int
     let instruction: String
     let alertSpeech: String?
@@ -90,7 +90,7 @@ struct LaneGuide: Codable, Equatable, Sendable {
 struct InstructionSection: Codable, Sendable {
     let start: Double
     let end: Double
-    let maneuvers: [Maneuver]
+    var maneuvers: [Maneuver]
 }
 
 struct RouteAudit: Codable, Sendable {
@@ -116,7 +116,7 @@ struct BusRoute: Codable, Identifiable, Sendable {
     let geometry: [Point]
     let stops: [Stop]
     let audit: RouteAudit
-    let sections: [InstructionSection]
+    var sections: [InstructionSection]
 
     var destination: String { directionTitle ?? stops.last?.name ?? "" }
 
