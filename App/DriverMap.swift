@@ -400,11 +400,11 @@ struct DriverMap: UIViewRepresentable {
         }
 
         private func addRouteLayers(to style: MLNStyle, night: Bool) -> MLNShapeSource {
-            let itinerary = MLNShapeSource(identifier: "pilot-itinerary", shape: nil, options: [MLNShapeSourceOptionSimplificationTolerance: 0])
-            let traveled = MLNShapeSource(identifier: "pilot-traveled", shape: nil, options: [MLNShapeSourceOptionSimplificationTolerance: 0])
-            let rejoin = MLNShapeSource(identifier: "pilot-rejoin", shape: nil, options: [MLNShapeSourceOptionSimplificationTolerance: 0])
-            let unverified = MLNShapeSource(identifier: "pilot-unverified", shape: nil, options: [MLNShapeSourceOptionSimplificationTolerance: 0])
-            let junction = MLNShapeSource(identifier: "pilot-junction", shape: nil, options: [MLNShapeSourceOptionSimplificationTolerance: 0])
+            let itinerary = MLNShapeSource(identifier: "pilot-itinerary", shape: nil, options: [.simplificationTolerance: 0])
+            let traveled = MLNShapeSource(identifier: "pilot-traveled", shape: nil, options: [.simplificationTolerance: 0])
+            let rejoin = MLNShapeSource(identifier: "pilot-rejoin", shape: nil, options: [.simplificationTolerance: 0])
+            let unverified = MLNShapeSource(identifier: "pilot-unverified", shape: nil, options: [.simplificationTolerance: 0])
+            let junction = MLNShapeSource(identifier: "pilot-junction", shape: nil, options: [.simplificationTolerance: 0])
             [itinerary, traveled, rejoin, unverified, junction].forEach(style.addSource)
             let active = night ? UIColor(red: 0.74, green: 0.60, blue: 1.0, alpha: 1)
                 : UIColor(red: 0.39, green: 0.21, blue: 0.82, alpha: 1)

@@ -36,7 +36,7 @@ enum WZDFRoadLayers {
                                   "overviewFloor": overlapFloor(road, level: level, coverage: coverage)]
             features.append(feature)
         }
-        let source = MLNShapeSource(identifier: "wzdf-roads", shape: MLNShapeCollectionFeature(shapes: features), options: [MLNShapeSourceOptionSimplificationTolerance: 0])
+        let source = MLNShapeSource(identifier: "wzdf-roads", shape: MLNShapeCollectionFeature(shapes: features), options: [.simplificationTolerance: 0])
         style.addSource(source)
 
         // Class mapping follows the existing overview experiment. It is provisional,
