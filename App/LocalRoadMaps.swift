@@ -75,6 +75,11 @@ final class LocalRoadMaps {
         }
     }
 
+    var viewportDatabase: URL? {
+        guard bundledMap else { return nil }
+        return Bundle.main.url(forResource: "tiles_nt", withExtension: "db")
+    }
+
     private static var bundledDatabase: (url: URL, revision: String)? {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-test-fixed-route"),

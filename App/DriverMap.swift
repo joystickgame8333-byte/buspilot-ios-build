@@ -23,7 +23,7 @@ struct DriverMap: UIViewRepresentable {
         map.compassViewMargins = CGPoint(x: 18, y: 175)
         map.compassView.accessibilityLabel = "מצפן"
         map.logoView.isHidden = true
-        map.setCenter(CLLocationCoordinate2D(latitude: 31.66, longitude: 35.14), zoomLevel: 11, animated: false)
+        map.setCenter(CLLocationCoordinate2D(latitude: 31.778, longitude: 35.235), zoomLevel: 12, animated: false)
         return map
     }
 
@@ -41,6 +41,7 @@ struct DriverMap: UIViewRepresentable {
         private var visibleStops = [StopPin]()
         private let bus = BusPin()
         private var busOnMap = false
+        private var cityRequest = 0
         private var routeID: String?
         private var needRouteRedraw = true
         private var destinationSource: MLNShapeSource?
@@ -63,6 +64,20 @@ struct DriverMap: UIViewRepresentable {
         private var local = false
         private var localRevision = 0
         private var zoomSteps = 0
+        private struct Viewport: Equatable {
+            let x: Int
+            let y: Int
+            let size: Int
+
+            var bounds: WZDFBounds {
+                let west = x * size, south = y * size
+                return WZDFBounds(west: west - size, south: south - size,
+                                  east: west + size * 2, north: south + size * 2)
+            }
+        }
+        private var viewport: Viewport?
+        private var viewportMap: WZDFRoadMap?
+        private var viewportWork: Task<Void, Never>?
         private var numberLabels: WZDFNumberLabels?
         private var smoothedHeading: Double?
         private var drivingFrame: DriveCamera?
@@ -100,6 +115,12 @@ struct DriverMap: UIViewRepresentable {
                 if map.styleURL == styleURL { map.reloadStyle(nil) }
                 else { map.styleURL = styleURL }
             }
+            if cityRequest != model.cityRequest {
+                cityRequest = model.cityRequest
+                if let point = model.cityCenter {
+                    map.setCenter(point.coordinate, zoomLevel: 13, direction: 0, animated: false)
+                }
+            }
             let displayedID = model.fixedReplay.map { "fixed-" + $0.course.rawValue } ?? model.displayedRoute.map { $0.id + (model.isTrip ? "-trip" : "-preview") }
             if routeID != displayedID {
                 if !visibleStops.isEmpty { map.removeAnnotations(visibleStops) }
@@ -117,7 +138,7 @@ struct DriverMap: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
-            if local, let map = model.localRoads.map {
+            if local, let map = viewportMap ?? model.localRoads.map {
                 numberLabels = WZDFRoadLayers.add(map, to: style, night: night)
                 numberLabels?.update(on: mapView, force: true)
             }
@@ -133,6 +154,7 @@ struct DriverMap: UIViewRepresentable {
             lastRecoveryPoints = []
             lastManeuverPoint = nil
             updateGeometry(mapView)
+            updateViewport(mapView)
             Task { model.mapStatus = .ready }
         }
 
@@ -161,6 +183,55 @@ struct DriverMap: UIViewRepresentable {
         func mapView(_ mapView: MLNMapView, regionDidChangeAnimated animated: Bool) {
             numberLabels?.update(on: mapView, force: true)
             updateStopVisibility(mapView)
+            updateViewport(mapView)
+        }
+
+        private func updateViewport(_ map: MLNMapView) {
+            guard let database = model.localRoads.viewportDatabase, let style = map.style else { return }
+            let center = map.centerCoordinate
+            guard center.longitude.isFinite && center.latitude.isFinite else { return }
+            let size = map.zoomLevel < 12 ? 65_000 : 30_000
+            let next = Viewport(x: Int(floor(center.longitude * 1_000_000 / Double(size))),
+                                y: Int(floor(center.latitude * 1_000_000 / Double(size))), size: size)
+            guard next != viewport else { return }
+            viewport = next
+            viewportWork?.cancel()
+            let bounds = next.bounds
+            viewportWork = Task { [weak self, weak map, weak style] in
+                let worker = Task.detached(priority: .utility) {
+                    try WZDFRoadMap.read(database, corridor: bounds, allowEmpty: true)
+                }
+                let loaded = await withTaskCancellationHandler {
+                    await worker.result
+                } onCancel: {
+                    worker.cancel()
+                }
+                guard let self, let map, !Task.isCancelled, self.viewport == next else { return }
+                guard case .success(let roads) = loaded else {
+                    self.viewport = nil
+                    return
+                }
+                self.viewportMap = roads
+                guard let style, map.style === style else {
+                    // A theme reload replaced the style while the database was being read.
+                    if let current = map.style, current.source(withIdentifier: "pilot-itinerary") != nil {
+                        self.replaceViewport(roads, in: current, on: map)
+                    }
+                    return
+                }
+                self.replaceViewport(roads, in: style, on: map)
+            }
+        }
+
+        private func replaceViewport(_ roads: WZDFRoadMap, in style: MLNStyle, on map: MLNMapView) {
+            for layer in style.layers where layer.identifier.hasPrefix("wzdf-") {
+                style.removeLayer(layer)
+            }
+            for source in style.sources where source.identifier.hasPrefix("wzdf-") && source.identifier != "wzdf-overview" {
+                style.removeSource(source)
+            }
+            numberLabels = WZDFRoadLayers.add(roads, to: style, night: night)
+            numberLabels?.update(on: map, force: true)
         }
 
         func mapView(_ mapView: MLNMapView, viewFor annotation: MLNAnnotation) -> MLNAnnotationView? {

@@ -55,7 +55,7 @@ struct MapSourceControls: View {
                 Text("\(map.areas.count) שטחים ומבני מפה")
                     .font(.subheadline)
                     .accessibilityIdentifier("local-area-count")
-                Text("הכיסוי מוגבל לאריחים שנשמרו בסביבת קו 381. הוראות הניווט מבוססות על בדיקות המסלול הקיימות.")
+                Text("הכיסוי תלוי באריחים הזמינים במסד המקומי. ניתן לעיין בכיסוי דרך תפריט המפה.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             if store.bundledMap {
@@ -113,5 +113,62 @@ struct MapSourceControls: View {
                     .accessibilityIdentifier("local-map-error")
             }
         }
+    }
+}
+
+private struct BundledMapInventory: Decodable {
+    struct Place: Decodable, Identifiable {
+        let name: String
+        let latitude: Double
+        let longitude: Double
+        let detail: Int
+        let center: Bool
+        var id: String { name }
+    }
+
+    let records: Int
+    let levels: [String: Int]
+    let places: [Place]
+
+    static let local: Self? = {
+        guard let url = Bundle.main.url(forResource: "BusPilotMapInventory", withExtension: "json"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
+    }()
+}
+
+struct MapCities: View {
+    let select: (Point) -> Void
+
+    var body: some View {
+        List {
+            if let inventory = BundledMapInventory.local {
+                Section("ערים") {
+                    ForEach(inventory.places) { city in
+                        Button {
+                            select(Point(lat: city.latitude, lon: city.longitude))
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(city.name)
+                                Text(city.detail == 0 ? "אין אריחי פירוט בסביבה" :
+                                     "אריחי פירוט בסביבה: \(city.detail)/25 · \(city.center ? "המרכז מכוסה" : "המרכז חסר")")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                Section("אבחון מסד WZDF") {
+                    Text("\(inventory.records) רשומות")
+                    ForEach(inventory.levels.keys.sorted(), id: \.self) { level in
+                        Text("רמה \(level): \(inventory.levels[level, default: 0]) אריחים במבנה מזוהה")
+                    }
+                    Text("בדיקת הערים סופרת אריחי פירוט ליד נקודת הייחוס, מתוך רשת של 25 אריחים.")
+                        .font(.caption)
+                }
+            } else {
+                Text("דוח כיסוי מקומי אינו זמין")
+            }
+        }
+        .navigationTitle("ערים וכיסוי מפה")
     }
 }

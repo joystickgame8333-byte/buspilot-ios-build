@@ -145,7 +145,7 @@ enum WZDFRoadLayers {
             if let firstOverview = style.layers.first(where: { $0.identifier.hasPrefix("overview-") }) {
                 style.insertLayer(layer, below: firstOverview)
             } else {
-                style.addLayer(layer)
+                addBaseLayer(layer, to: style)
             }
         }
     }
@@ -179,6 +179,14 @@ enum WZDFRoadLayers {
             layer.lineColor = NSExpression(forConstantValue: color)
             layer.lineWidth = NSExpression(forMLNInterpolating: .zoomLevelVariable, curveType: .linear,
                                            parameters: nil, stops: NSExpression(forConstantValue: widths))
+            addBaseLayer(layer, to: style)
+        }
+    }
+
+    private static func addBaseLayer(_ layer: MLNStyleLayer, to style: MLNStyle) {
+        if let route = style.layer(withIdentifier: "pilot-casing") {
+            style.insertLayer(layer, below: route)
+        } else {
             style.addLayer(layer)
         }
     }

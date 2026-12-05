@@ -18,6 +18,17 @@ PALETTE_KEYS = {"Freeways": "freeways", "Primary": "primary", "Highways": "highw
 GROUPS = {1: "Freeways", 2: "Primary", 3: "Highways", 4: "Ramps", 5: "Secondary", 6: "Secondary", 7: "Streets"}
 APP = "Payload/BusPilot.app/"
 COVERAGE = APP + "BusPilotOverviewCoverage.json"
+INVENTORY = APP + "BusPilotMapInventory.json"
+MAP_BOUNDS = (34_000_000, 29_400_000, 36_100_000, 33_450_000)
+PLACES = (
+    ("ירושלים", 31.778, 35.235), ("תל אביב", 32.085, 34.782),
+    ("באר שבע", 31.252, 34.791), ("חיפה", 32.795, 34.989),
+    ("אילת", 29.557, 34.951), ("אשדוד", 31.804, 34.655),
+    ("אשקלון", 31.668, 34.574), ("רהט", 31.393, 34.754),
+    ("מצפה רמון", 30.610, 34.803), ("קריית שמונה", 33.208, 35.569),
+    ("חברון", 31.533, 35.100), ("רמאללה", 31.903, 35.204),
+    ("נצרת", 32.699, 35.303), ("טבריה", 32.793, 35.532),
+)
 
 
 def envelope(data):
@@ -59,6 +70,42 @@ def origin(tile, zoom):
 def records(data, pattern):
     layout = struct.Struct(pattern)
     return layout.iter_unpack(data[:len(data) // layout.size * layout.size])
+
+
+def inventory(database):
+    layouts = {}
+    details = set()
+    levels = {}
+    mismatched = 0
+    with sqlite3.connect(database.resolve().as_uri() + "?mode=ro&immutable=1", uri=True) as db:
+        for row, payload in db.execute("SELECT id,data FROM tiles_table"):
+            count, section = envelope(payload)
+            tile, scale, _ = struct.unpack("<III", section(26))
+            label = f"{count}/{scale}"
+            layouts[label] = layouts.get(label, 0) + 1
+            if row != tile:
+                mismatched += 1
+            if count != 46 or row != tile:
+                continue
+            west, south, factor = origin(tile, scale)
+            levels[scale] = levels.get(scale, 0) + 1
+            if scale != 0 or not section(9):
+                continue
+            points = list(records(section(13), "<HH"))
+            shapes = list(records(section(8), "<hh"))
+            if any(i < len(section(30)) and section(30)[i] in (1,2,3,4,5,6,7,9,15,16)
+                   and (a & 32767) != (b & 32767) and max(a & 32767,b & 32767) < len(points)
+                   and (shape == -1 or (0 <= shape < len(shapes) and shapes[shape][0] == 0
+                        and 0 < shapes[shape][1] < len(shapes) - shape))
+                   for i,(a,b,shape,_) in enumerate(records(section(9), "<HHhH"))):
+                details.add(((west + 180_000_000) // 10_000, (south + 90_000_000) // 10_000))
+    places = []
+    for name, lat, lon in PLACES:
+        x, y = int((lon + 180)*100), int((lat + 90)*100)
+        count = sum((x+dx,y+dy) in details for dx in range(-2,3) for dy in range(-2,3))
+        places.append(dict(name=name, latitude=lat, longitude=lon, detail=count, center=(x,y) in details))
+    return dict(records=sum(layouts.values()), layouts=layouts,
+                levels={str(k):v for k,v in levels.items()}, mismatched=mismatched, places=places)
 
 
 def overview(database, bounds, scales=(1, 2), cells=None):
@@ -152,7 +199,7 @@ def make_style(template, groups, schema, structure, latitude, palette):
         units_per_world = 360_000_000 * math.cos(math.radians(latitude)) / 512
         def zoom(units):
             return math.log2(units_per_world / units)
-        low, high = {2: (4, 10), 1: (10, 13), 0: (13, 24)}[level]
+        low, high = {5: (4, 4.6), 4: (4.6, 5.5), 3: (5.5, 7), 2: (7, 10), 1: (10, 13), 0: (13, 24)}[level]
         low = max(low, zoom(visibility))
         if low >= high:
             continue
@@ -174,12 +221,10 @@ def build(base, database, skins, output):
     with ZipFile(base) as app, ZipFile(skins) as resources:
         if app.read(APP+"tiles_nt.db") != database.read_bytes():
             raise ValueError("Cache differs from the embedded map")
-        geometry=json.loads(app.read(APP+"Route381.json"))["geometry"]
-        bounds=[min(p["lon"] for p in geometry)*1e6-30000,min(p["lat"] for p in geometry)*1e6-30000,
-                max(p["lon"] for p in geometry)*1e6+30000,max(p["lat"] for p in geometry)*1e6+30000]
+        bounds = MAP_BOUNDS
         cells = {}
-        groups = overview(database, bounds, cells=cells)
-        if {k[0] for k in groups} != {1,2}:
+        groups = overview(database, bounds, scales=(1, 2, 3, 4, 5), cells=cells)
+        if not {1, 2} <= {k[0] for k in groups}:
             raise ValueError("Missing multiscale geometry")
         changes = {}
         coverage = {}
@@ -194,6 +239,7 @@ def build(base, database, skins, output):
                 for (level, elevation, group), keys in cells.items()
                 if (layer := layers.get(f"overview-{level}-{elevation}-{group}"))
             }
+        changes[INVENTORY] = json.dumps(inventory(database), ensure_ascii=False).encode()
         changes[COVERAGE] = json.dumps(coverage, sort_keys=True).encode()
         output.parent.mkdir(parents=True,exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=output.parent,delete=False) as temp:
@@ -202,17 +248,18 @@ def build(base, database, skins, output):
             with ZipFile(staged,"w") as result:
                 for entry in app.infolist():
                     result.writestr(copy(entry), changes.get(entry.filename, app.read(entry.filename)))
-                if COVERAGE not in app.namelist():
-                    result.writestr(COVERAGE, changes[COVERAGE])
+                for resource in (COVERAGE, INVENTORY):
+                    if resource not in app.namelist():
+                        result.writestr(resource, changes[resource])
             with ZipFile(staged) as result:
-                if (result.testzip() or result.read(COVERAGE) != changes[COVERAGE]
+                if (result.testzip() or any(result.read(n) != changes[n] for n in (COVERAGE, INVENTORY))
                         or any(result.read(n) != changes.get(n, app.read(n)) for n in app.namelist())):
                     raise ValueError("Bundle integrity failed")
             staged.replace(output)
         finally:
             staged.unlink(missing_ok=True)
-        print({level: sum(len(v) for k,v in groups.items() if k[0] == level) for level in (1,2)})
-        print("Style layers by theme:", {name: len(json.loads(data)["layers"]) for name, data in changes.items() if name != COVERAGE})
+        print({level: sum(len(v) for k,v in groups.items() if k[0] == level) for level in sorted({k[0] for k in groups})})
+        print("Style layers by theme:", {name: len(json.loads(data)["layers"]) for name, data in changes.items() if name not in (COVERAGE, INVENTORY)})
 
 
 if __name__=="__main__":

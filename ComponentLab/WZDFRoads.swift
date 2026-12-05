@@ -49,7 +49,7 @@ struct WZDFRoadMap: Codable, Sendable {
     }
 
     static func read(_ database: URL, corridor: WZDFBounds,
-                     progress: ((Int, Int) -> Void)? = nil) throws -> Self {
+                     allowEmpty: Bool = false, progress: ((Int, Int) -> Void)? = nil) throws -> Self {
         var roads: [WZDFRoad] = []
         var areas: [WZDFArea] = []
         var tileCount = 0
@@ -69,7 +69,7 @@ struct WZDFRoadMap: Codable, Sendable {
                 tileCount += 1
             }
         }
-        guard !roads.isEmpty else { throw LabInputError.noRoads }
+        guard allowEmpty || !roads.isEmpty else { throw LabInputError.noRoads }
         return Self(roads: roads, tileCount: tileCount, areas: areas)
     }
 }

@@ -69,6 +69,18 @@ require(preserved.map { equal($0, imported[0]) } == true, "A failed replacement 
 print("PASS identical DB/ZIP output, failed replacement leaves the saved map usable")
 try verifyFixedTrackerControls()
 if expectedRoads > 30_000 {
+    let cities = [("Jerusalem", 35_235_000, 31_778_000, true),
+                  ("Beer Sheva", 34_791_000, 31_252_000, true),
+                  ("Rahat", 34_754_000, 31_393_000, true),
+                  ("Ramallah", 35_204_000, 31_903_000, true),
+                  ("Haifa", 34_989_000, 32_795_000, false),
+                  ("Eilat", 34_951_000, 29_557_000, false)]
+    for (city, x, y, expectedRoad) in cities {
+        let bounds = WZDFBounds(west: x - 20_000, south: y - 20_000, east: x + 20_000, north: y + 20_000)
+        let viewport = try WZDFRoadMap.read(urls[0], corridor: bounds, allowEmpty: true)
+        require((!viewport.roads.isEmpty) == expectedRoad, "Unexpected detailed coverage at " + city)
+        print("WZDF viewport \(city) tiles=\(viewport.tileCount) roads=\(viewport.roads.count)")
+    }
     try verifyFixedLocalReplay(imported[0], routeURL: urls[2])
     for url in urls[2...3] {
         let trip = try JSONDecoder().decode(BusRoute.self, from: Data(contentsOf: url))

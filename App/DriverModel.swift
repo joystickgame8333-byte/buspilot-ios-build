@@ -84,6 +84,15 @@ final class DriverModel {
         route?.allowsLiveNavigation == true
         #endif
     }
+    private(set) var cityRequest = 0
+    private(set) var cityCenter: Point?
+
+    func showCity(_ point: Point) {
+        showBrowse()
+        cityCenter = point
+        cityRequest += 1
+    }
+
     var displayedRoute: BusRoute? { mode == .browse ? nil : route }
     var localMapBounds: WZDFBounds? {
         let geometry = routes.flatMap(\.geometry)
