@@ -131,6 +131,12 @@ def ring_exit(entry, initial, outgoing, ref, start, level):
     arc, travelled, exits = initial, 0.0, 0
     ring_paths = []
     while arc.end not in visited and travelled < 180:
+        for step in range(4, math.ceil(arc.path.length), 4):
+            point = arc.path.position(min(step, arc.path.length))
+            estimate = start + travelled + step
+            _, error = ref.project(point, max(start, estimate-16), min(ref.length, estimate+16), estimate)
+            if error > 12:
+                return None
         travelled += arc.path.length
         node = arc.end
         visited.add(node)
@@ -141,7 +147,7 @@ def ring_exit(entry, initial, outgoing, ref, start, level):
         ring_paths.append(arc.path.points)
         if branches:
             # Several directed exit edges at one node make the exit number uncertain.
-            if len(branches) != 1:
+            if len(branches) != 1 or branches[0].kind not in (1,2,3,4,5,6,7):
                 return None
             exits += 1
             around = start+travelled
