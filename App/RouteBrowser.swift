@@ -19,7 +19,21 @@ struct RouteSearch: View {
             if !results.isEmpty {
                 ScrollView {
                     VStack(spacing: 12) {
-                        ForEach(results) { route in resultCard(route) }
+                        ForEach(results.filter { $0.catalogGroup == nil }) { route in resultCard(route) }
+                        let groups = Dictionary(grouping: results.compactMap { route in
+                            route.catalogGroup == nil ? nil : route
+                        }, by: { $0.catalogGroup ?? "" })
+                        ForEach(groups.keys.sorted(), id: \.self) { title in
+                            Text(title)
+                                .font(.headline)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityAddTraits(.isHeader)
+                            ForEach((groups[title] ?? []).sorted {
+                                ($0.number, $0.destination, $0.variant ?? 0) < ($1.number, $1.destination, $1.variant ?? 0)
+                            }) { route in
+                                resultCard(route)
+                            }
+                        }
                     }
                 }
                 .scrollDismissesKeyboard(.interactively)
@@ -43,6 +57,9 @@ struct RouteSearch: View {
                     Text(route.agency).font(.footnote).foregroundStyle(.secondary)
                 }
                 Spacer()
+            }
+            if let index = route.variant, let total = route.variantCount, total > 1 {
+                Text("חלופה רשמית \(index) מתוך \(total)").font(.caption)
             }
             RouteSummary(route: route)
             Button { select(route) } label: {
@@ -75,6 +92,10 @@ struct RouteSummary: View {
             }
             .font(.subheadline.weight(.semibold))
             Spacer(minLength: 4)
+            if let length = route.lengthMeters {
+                Text("\((length / 1000).formatted(.number.precision(.fractionLength(1)))) ק״מ").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("route-length")
+            }
             VStack(spacing: 3) {
                 Text(route.stops.count, format: .number)
                     .font(.system(.title3, design: .rounded, weight: .heavy))

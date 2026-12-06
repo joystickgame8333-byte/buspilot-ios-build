@@ -118,6 +118,13 @@ struct BusRoute: Codable, Identifiable, Sendable {
     let audit: RouteAudit
     var sections: [InstructionSection]
 
+    var catalogGroup: String? = nil
+    var variant: Int? = nil
+    var variantCount: Int? = nil
+    var lengthMeters: Double? = nil
+
+    var isGeometryOnly: Bool { sections.isEmpty && audit.verdict == "geometry-only" }
+
     var destination: String { directionTitle ?? stops.last?.name ?? "" }
 
     var allowsLiveNavigation: Bool {

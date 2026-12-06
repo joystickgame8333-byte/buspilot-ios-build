@@ -179,3 +179,34 @@ recoveryTracker.ingest(sample(at: scenario.target + 4.25))
 check(recoveryTracker.phase == .onRoute && recoveryTracker.visits == 1 && detourCues >= 9,
       "The recorded route did not rejoin ahead of the required station")
 print("PASS: replayed a 1.26 km Valhalla bus recovery with \(detourCues) voice requests and no skipped checkpoint.")
+
+let routeURLs = CommandLine.arguments.dropFirst(4).map { URL(fileURLWithPath: $0) }
+if !routeURLs.isEmpty {
+    var directions: [String: Set<String>] = [:]
+    var ids = Set<String>()
+    for url in routeURLs {
+        let variant = try JSONDecoder().decode(BusRoute.self, from: Data(contentsOf: url))
+        try variant.validate()
+        check(ids.insert(variant.id).inserted && variant.isGeometryOnly && !variant.allowsLiveNavigation,
+              "Imported trip must have a unique ID and remain simulation-only")
+        directions[variant.number, default: []].insert(variant.destination)
+        var trip = TripTracker(route: variant)
+        var position = 0.0
+        var elapsed = 0.0
+        check(abs(trip.path.length - (variant.lengthMeters ?? 0)) < 0.1, "Imported route length differs")
+        while trip.phase != .arrived {
+            elapsed += 0.25
+            let fix = LocationSample(point: trip.path.position(at: position),
+                                     course: trip.path.bearing(at: position), speed: 17, accuracy: 4, time: elapsed)
+            trip.ingest(fix)
+            check(trip.nextManeuver == nil, "Unaudited maneuvers must stay absent")
+            if position == trip.path.length { break }
+            position = min(trip.path.length, position + 4.25)
+        }
+        check(trip.phase == .arrived && trip.visits == variant.stops.count,
+              "Replay missed stations on \(variant.id) (visited \(trip.visits) of \(variant.stops.count))")
+        print("PASS official route \(variant.number) \(variant.id) · \(trip.visits) stops")
+    }
+    check(Set(directions.keys) == ["250", "252", "253", "254", "440"]
+          && directions.values.allSatisfy { $0.count == 2 }, "Missing official directions")
+}

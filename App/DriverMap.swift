@@ -262,9 +262,10 @@ struct DriverMap: UIViewRepresentable {
                 } else if let route = model.displayedRoute {
                     let path = model.tracker?.path ?? RoutePath(route.geometry)
                     let bands = route.sections.map { $0.start...$0.end }
-                    destinationSource.shape = traces(path, within: bands, upTo: path.length)
-                    gapSource?.shape = traces(path, within: route.unverifiedIntervals(length: path.length),
-                                              upTo: path.length)
+                    destinationSource.shape = route.isGeometryOnly ? line(path.points)
+                        : traces(path, within: bands, upTo: path.length)
+                    gapSource?.shape = route.isGeometryOnly ? nil
+                        : traces(path, within: route.unverifiedIntervals(length: path.length), upTo: path.length)
                 } else {
                     destinationSource.shape = nil
                     gapSource?.shape = nil
@@ -277,8 +278,9 @@ struct DriverMap: UIViewRepresentable {
                 if let replay = model.fixedReplay {
                     progressSource.shape = line(replay.tracker.route.path.prefix(to: progress))
                 } else if let tracker = model.tracker {
-                    progressSource.shape = traces(tracker.path, within: tracker.route.sections.map { $0.start...$0.end },
-                                                  upTo: progress)
+                    progressSource.shape = tracker.route.isGeometryOnly ? line(tracker.path.prefix(to: progress))
+                        : traces(tracker.path, within: tracker.route.sections.map { $0.start...$0.end },
+                                 upTo: progress)
                 } else {
                     progressSource.shape = nil
                 }
