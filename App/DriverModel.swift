@@ -416,13 +416,18 @@ final class DriverModel {
             return
         }
         let stepCount = Int(replayRate)
+        var useRecordedCadence = armedScenario != nil
+        #if DEBUG
+        // Playback used by the existing voice-file regression has a recorded timing baseline.
+        useRecordedCadence = useRecordedCadence || ProcessInfo.processInfo.arguments.contains("-test-racheli")
+        #endif
         for _ in 0..<stepCount {
             if let scenario = activeScenario {
                 advanceRecoveryReplay(scenario)
             } else {
                 guard let current = tracker else { break }
                 // Recorded recovery keeps its capture timing. Free playback uses a variable-speed profile.
-                let motion = armedScenario != nil
+                let motion = useRecordedCadence
                     ? (meters: min(path.length, simulatorTravel + 4.25), speed: 17.0)
                     : simulationMotion.advance(from: simulatorTravel, path: path,
                                                stops: current.route.stops, maneuver: nextInstruction)

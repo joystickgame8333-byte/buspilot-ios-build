@@ -88,6 +88,7 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
       - name: Build and package an unsigned device IPA
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           mv LabFixtures "$RUNNER_TEMP/test-fixtures"
@@ -114,6 +115,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           shasum -a 256 BusPilot-iPhone-unsigned.ipa > BusPilot-iPhone-unsigned.sha256
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: BusPilot-unsigned-iPhone
           path: |
