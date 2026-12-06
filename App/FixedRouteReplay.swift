@@ -137,6 +137,7 @@ enum OfficialRoadMatch {
         let end: Node
         let low: Double
         let high: Double
+        let level: Int
         let points: [Point]
     }
 
@@ -250,7 +251,7 @@ enum OfficialRoadMatch {
                 for x in (lon-1)...(lon+1) { nearby += grid[cell(y,x)] ?? [] }
             }
             guard let low = nearby.min(), let high = nearby.max(), high-low < 450,
-                  let p = reference.project(point, from: low-12, to: high+12), p.offset <= 7
+                  let p = reference.project(point, from: low-12, to: high+12), p.offset <= 13
             else { return nil }
             return p
         }
@@ -262,13 +263,25 @@ enum OfficialRoadMatch {
             let forward = a.meters < b.meters
             guard forward ? t.forward : t.backward else { continue }
             let points = road.vertices.map { Point(lat: $0.lat, lon: $0.lon) }
-            let length = RoutePath(points).length
-            let span = abs(b.meters-a.meters)
-            guard span > 3, abs(length-span) < max(4, span*0.07) else { continue }
+            let directed = RoutePath(forward ? points : Array(points.reversed()))
+            let low = min(a.meters,b.meters), high = max(a.meters,b.meters)
+            let span = high - low
+            guard span > 3, abs(directed.length-span) < max(4, span*0.07) else { continue }
+            // A candidate must follow the official shape through its interior, in the same direction.
+            let samples = stride(from: 0.15, through: 0.9, by: 0.15)
+            guard samples.allSatisfy({ fraction in
+                let predicted = low + span * fraction
+                let roadDistance = directed.length * fraction
+                let spot = directed.position(at: roadDistance)
+                guard let hit = reference.project(spot, from: max(low, predicted-18),
+                                                   to: min(high, predicted+18), expected: predicted)
+                else { return false }
+                return hit.offset <= 13
+                    && angularDifference(directed.bearing(at: roadDistance), hit.bearing) < 34
+            }) else { continue }
             edges.append(Edge(start: Node(tile: t.key.tile, index: forward ? t.fromIndex : t.toIndex),
                               end: Node(tile: t.key.tile, index: forward ? t.toIndex : t.fromIndex),
-                              low: min(a.meters,b.meters), high: max(a.meters,b.meters),
-                              points: forward ? points : Array(points.reversed())))
+                              low: low, high: high, level: t.level, points: directed.points))
         }
         edges.sort { $0.low < $1.low }
         var unique: [Edge] = []
@@ -289,7 +302,8 @@ enum OfficialRoadMatch {
             if let path = result.aligned(to: RoutePath(points), within: band) { result = path }
         }
         for e in unique {
-            if let previous = chain.last, previous.end != e.start || previous.points.last != e.points.first {
+            if let previous = chain.last,
+               previous.end != e.start || previous.level != e.level || previous.points.last != e.points.first {
                 apply()
                 chain.removeAll(keepingCapacity: true)
             }

@@ -52,7 +52,7 @@ struct ManeuverCard: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 if let distance = model.instructionDistance {
-                    Text(metric(distance)).font(.system(.title2, design: .rounded, weight: .black))
+                    Text(distance < 5 ? "כעת" : metric(distance)).font(.system(.title2, design: .rounded, weight: .black))
                         .monospacedDigit()
                 }
                 Text(headline)

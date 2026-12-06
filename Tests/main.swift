@@ -230,3 +230,23 @@ if !routeURLs.isEmpty {
     check(Set(directions.keys) == ["250", "252", "253", "254", "440"]
           && directions.values.allSatisfy { $0.count == 2 }, "Missing official directions")
 }
+
+var passiveTracker = TripTracker(route: route, confirmStopDeparture: true)
+let firstStop = route.stops[0]
+func observationFix(_ meters: Double, speed: Double, accuracy: Double = 4, time: Double) -> LocationSample {
+    LocationSample(point: passiveTracker.path.position(at: meters), course: passiveTracker.path.bearing(at: meters),
+                   speed: speed, accuracy: accuracy, time: time)
+}
+passiveTracker.ingest(observationFix(firstStop.meters, speed: 0, time: 1))
+check(passiveTracker.stopArrivalCode == firstStop.code && passiveTracker.visits == 0,
+      "Passive recording must observe an arrival without inventing a departure")
+passiveTracker.ingest(observationFix(firstStop.meters + 14, speed: 4, accuracy: 75, time: 2))
+check(passiveTracker.phase == .inaccurate && passiveTracker.visits == 0, "Inaccurate fix moved past a stop")
+passiveTracker.ingest(observationFix(firstStop.meters + 16, speed: 4, time: 3))
+check(passiveTracker.visits == 1 && passiveTracker.stopArrivalCode == nil, "Confirmed departure did not advance the stop")
+let checkpoint = TripCheckpoint(kind: .observation, tracker: passiveTracker)
+var restored = TripTracker(route: route, confirmStopDeparture: true)
+restored.restore(checkpoint)
+check(restored.progress == passiveTracker.progress && restored.visits == 1 && restored.matched == nil,
+      "Resumption must preserve progression and wait for a fresh fix")
+print("PASS passive GPS stop arrival/departure, accuracy and safe restoration")

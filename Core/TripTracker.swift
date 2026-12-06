@@ -23,12 +23,23 @@ struct TripTracker {
     private var misses = 0
     private var recoveringMatches = 0
     private var sawStop = false
+    private let confirmStopDeparture: Bool
+    private(set) var stopArrivalCode: String?
     private var lastAccepted: RouteProjection?
     private var missedCheckpoint = false
 
-    init(route: BusRoute, roadPath: RoutePath? = nil) {
+    init(route: BusRoute, roadPath: RoutePath? = nil, confirmStopDeparture: Bool = false) {
         self.route = route
+        self.confirmStopDeparture = confirmStopDeparture
         path = roadPath ?? RoutePath(route.geometry)
+    }
+
+    mutating func restore(_ checkpoint: TripCheckpoint) {
+        guard checkpoint.matches(route) else { return }
+        progress = checkpoint.progress
+        visits = checkpoint.visits
+        lastAccepted = RouteProjection(point: path.position(at: progress), meters: progress,
+                                       offset: 0, bearing: path.bearing(at: progress))
     }
 
     var nextStop: Stop? { route.stops.dropFirst(visits).first }
@@ -36,7 +47,7 @@ struct TripTracker {
     var activeSection: InstructionSection? { route.sections.first { $0.start <= progress && progress <= $0.end } }
     var nextManeuver: Maneuver? {
         guard let matched, matched.meters >= progress - 20 else { return nil }
-        return activeSection?.maneuvers.first { $0.meters >= progress - 7 }
+        return activeSection?.maneuvers.first { $0.meters >= progress - 2 }
     }
 
     mutating func ingest(_ sample: LocationSample) {
@@ -107,11 +118,25 @@ struct TripTracker {
         let reference = path.position(at: stop.meters)
         if abs(along) <= 27 && sample.point.distance(to: reference) <= 36
             && sample.point.distance(to: stop.point) <= max(55, reference.distance(to: stop.point) + 24) {
-            sawStop = true
+            if !confirmStopDeparture || (0...2).contains(sample.speed) {
+                sawStop = true
+                stopArrivalCode = stop.code
+            }
+        }
+        if confirmStopDeparture {
+            let terminal = stop.sequence == route.stops.count
+            let departed = along >= 14 && sample.speed >= 2.5
+            if sawStop && (terminal || departed) {
+                visits += 1
+                sawStop = false
+                stopArrivalCode = nil
+            }
+            return
         }
         if sawStop && (along >= -7 || (stop.sequence == route.stops.count && projection.meters >= path.length - 12)) {
             visits += 1
             sawStop = false
+            stopArrivalCode = nil
         }
     }
 

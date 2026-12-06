@@ -12,7 +12,7 @@ struct BusPilotApp: App {
 }
 
 private enum Panel: String, Identifiable {
-    case search, stations, start, sources, componentLab, racheli, fixedCourse, mapLab, mapCities
+    case search, stations, start, sources, componentLab, racheli, fixedCourse, mapLab, mapCities, diagnostics
     var id: String { rawValue }
 }
 
@@ -20,12 +20,13 @@ struct DriverScreen: View {
     @State private var model = DriverModel()
     @State private var panel: Panel?
     @State private var selectedStop: Stop?
+    @AppStorage("buspilot-favorites") private var favorites = ""
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var drivingLayout: Bool {
         if let replay = model.fixedReplay { return replay.tracker.phase != .arrived }
-        return model.isTrip && model.tracker?.phase != .arrived
+        return model.isTracking && model.tracker?.phase != .arrived
     }
 
     var body: some View {
@@ -74,7 +75,7 @@ struct DriverScreen: View {
                 Group {
                     switch item {
                     case .search:
-                        RouteSearch(routes: model.routes) { route in
+                        RouteSearch(routes: model.routes, favorites: $favorites) { route in
                             model.showRoute(route)
                             panel = nil
                         }
@@ -93,6 +94,17 @@ struct DriverScreen: View {
                             panel = nil
                             model.showCity(point)
                         }
+                    case .diagnostics:
+                        List {
+                            Button("מעבדת מסלול קבוע") { panel = .fixedCourse }
+                            Button("מעבדת תצוגת מפה") { panel = .mapLab }
+                            Button("מעבדת רכיבים") { panel = .componentLab }
+                            Button("כלי Racheli") { panel = .racheli }
+                            if let url = model.latestFieldLog {
+                                ShareLink(item: url) { Text("שיתוף יומן בדיקת GPS") }
+                            }
+                        }
+                        .navigationTitle("כלי בדיקה")
                     case .mapLab:
                         StandaloneMapLab(roads: model.localRoads.map)
                     case .racheli:
@@ -140,13 +152,20 @@ struct DriverScreen: View {
         .task { await model.racheli.load() }
         .task { await model.localRoads.load(corridor: model.localMapBounds) }
         .onChange(of: model.isMuted) { _, muted in if muted { model.pauseVoice() } }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { model.pauseVoice() } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                model.pauseVoice()
+                model.saveCheckpoint(force: true)
+            }
+        }
     }
 
     @ViewBuilder
     private var header: some View {
         if let replay = model.fixedReplay {
             FixedManeuverCard(replay: replay)
+        } else if model.mode == .observation {
+            FieldStatusCard(model: model)
         } else if model.isTrip {
             ManeuverCard(model: model)
         } else if model.mode == .preview, let route = model.route {
@@ -190,6 +209,17 @@ struct DriverScreen: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("open-search")
+            if let saved = model.checkpoint, let route = model.routes.first(where: saved.matches) {
+                Button {
+                    model.resumeTrip()
+                } label: {
+                    Label(saved.kind == .observation ? "המשך בדיקת GPS · קו \(route.number)" :
+                            "המשך סימולציה · קו \(route.number)", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("resume-trip")
+            }
+            #if DEBUG
             if let route = model.routes.first(where: { $0.id == "28085" }) {
                 Button("בדיקת נתיבים בירושלים") {
                     model.showRoute(route)
@@ -198,6 +228,7 @@ struct DriverScreen: View {
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("direct-jerusalem-lanes")
             }
+            #endif
         }
     }
 
@@ -205,14 +236,19 @@ struct DriverScreen: View {
         HStack(alignment: .bottom) {
             VStack(spacing: 8) {
                 Menu {
-                    if !model.isTrip {
+                    if !model.isTracking {
+                        Button("כלי בדיקה", systemImage: "wrench.and.screwdriver") { panel = .diagnostics }
+                    }
+                    #if DEBUG
+                    if !model.isTracking {
                         Button("מעבדת מסלול קבוע", systemImage: "point.topleft.down.to.point.bottomright.curvepath") {
                             panel = .fixedCourse
                         }
                         .accessibilityIdentifier("open-fixed-lab")
                     }
-                    Button("ערים וכיסוי מפה", systemImage: "mappin.and.ellipse") { panel = .mapCities }
                     Button("מעבדת תצוגת מפה", systemImage: "map") { panel = .mapLab }
+                    #endif
+                    Button("ערים וכיסוי מפה", systemImage: "mappin.and.ellipse") { panel = .mapCities }
                     Button(model.isNight ? "תצוגת יום" : "תצוגת לילה", systemImage: model.isNight ? "sun.max" : "moon") {
                         model.mapStatus = .loading
                         model.isNight.toggle()
@@ -279,8 +315,10 @@ struct DriverScreen: View {
             .buttonStyle(.bordered)
             .padding(10)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+        } else if model.mode == .observation {
+            FieldStatusFooter(model: model, finish: model.finishTrip)
         } else if model.isTrip {
-            TripFooter(model: model, stations: { panel = .stations }, close: { model.showRoute() })
+            TripFooter(model: model, stations: { panel = .stations }, close: model.finishTrip)
         } else if model.mode == .preview, let route = model.route {
             VStack(alignment: .leading, spacing: 13) {
                 RouteSummary(route: route)
@@ -320,6 +358,7 @@ struct DriverScreen: View {
             .accessibilityLabel("מקורות המפה והמסלול")
             .accessibilityValue(model.mapStatus == .ready ? "המפה נטענה" : "המפה בטעינה")
             .accessibilityIdentifier("map-sources")
+            #if DEBUG
             if model.mode == .browse {
                 Spacer()
                 Button { panel = .racheli } label: {
@@ -340,6 +379,7 @@ struct DriverScreen: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("open-component-lab")
             }
+            #endif
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -391,6 +431,17 @@ struct DriverScreen: View {
                 }
                 .buttonStyle(PrimaryButton())
                 .accessibilityIdentifier("start-simulation")
+                Button {
+                    panel = nil
+                    model.startObservation()
+                } label: {
+                    Label("התחלת בדיקת GPS פסיבית", systemImage: "location.viewfinder")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("start-field-observation")
+                Text("הבדיקה מתעדת מיקום ביומן מקומי, גם כשהמסך נעול אם הותרה גישה. אין הנחיות נהיגה במצב זה.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 if model.hasRecoveryScenario {
                     Button {
                         panel = nil

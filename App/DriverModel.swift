@@ -7,7 +7,7 @@ import UIKit
 @MainActor
 @Observable
 final class DriverModel {
-    enum Mode { case browse, preview, driving, simulation, fixedLab }
+    enum Mode { case browse, preview, driving, simulation, observation, fixedLab }
     enum Demo { case fullRoute, recordedRecovery, laneApproach, highwayExit }
 
     let routes: [BusRoute]
@@ -44,6 +44,11 @@ final class DriverModel {
     enum MapStatus { case loading, ready, failed }
 
     private let gps = DeviceLocation()
+    private var fieldLog: FieldLog?
+    private(set) var latestFieldLog: URL?
+    private(set) var checkpoint: TripCheckpoint?
+    private var checkpointTime = 0.0
+    private let checkpointKey = "buspilot-trip-checkpoint"
     private let voice = AVSpeechSynthesizer()
     let racheli = RacheliVoice()
     private var guidance = Guidance()
@@ -80,12 +85,19 @@ final class DriverModel {
                 return nil
             }
         }.sorted { ($0.number, $0.direction, $0.id) > ($1.number, $1.direction, $1.id) }
+        if let data = UserDefaults.standard.data(forKey: checkpointKey),
+           let saved = try? JSONDecoder().decode(TripCheckpoint.self, from: data),
+           routes.contains(where: saved.matches) {
+            checkpoint = saved
+            if let id = saved.logID { latestFieldLog = try? FieldLog(id: id).url }
+        }
         voice.usesApplicationAudioSession = false
         gps.onLocation = { [weak self] sample in self?.receiveGPS(sample) }
         gps.onIssue = { [weak self] issue in self?.locationFailed(issue) }
     }
 
     var isTrip: Bool { mode == .driving || mode == .simulation }
+    var isTracking: Bool { isTrip || mode == .observation }
     var canStartLive: Bool {
         #if COMPONENT_LAB
         false
@@ -206,13 +218,88 @@ final class DriverModel {
         following = false
     }
 
+    func startObservation(resuming saved: TripCheckpoint? = nil) {
+        guard let route else { return }
+        begin(route, mode: .observation)
+        if let saved, saved.kind == .observation { tracker?.restore(saved) }
+        do {
+            let log = try FieldLog(id: saved?.logID ?? UUID())
+            guard let tracker else { return }
+            try log.append(FieldObservation(tracker, sample: nil, event: saved == nil ? "start" : "resume"))
+            fieldLog = log
+            latestFieldLog = log.url
+        } catch {
+            showRoute()
+            locationIssue = "לא ניתן לשמור את יומן בדיקת המיקום"
+            return
+        }
+        saveCheckpoint(force: true)
+        gps.start(background: true)
+        armLocationWatchdog()
+    }
+
+    func resumeTrip() {
+        guard let saved = checkpoint, let selected = routes.first(where: saved.matches) else { return }
+        route = selected
+        switch saved.kind {
+        case .simulation: startSimulation(resume: saved)
+        case .observation: startObservation(resuming: saved)
+        }
+    }
+
+    func finishTrip() {
+        if mode == .observation { logObservation(nil, event: "end") }
+        clearCheckpoint()
+        showRoute()
+    }
+
+    private func clearCheckpoint() {
+        checkpoint = nil
+        UserDefaults.standard.removeObject(forKey: checkpointKey)
+    }
+
+    func saveCheckpoint(force: Bool = false) {
+        guard mode == .simulation || mode == .observation, let tracker else { return }
+        if tracker.phase == .arrived {
+            clearCheckpoint()
+            return
+        }
+        let time = Date().timeIntervalSince1970
+        guard force || time - checkpointTime >= 3 else { return }
+        checkpointTime = time
+        let saved = TripCheckpoint(kind: mode == .observation ? .observation : .simulation,
+                                   tracker: tracker, logID: fieldLog?.id)
+        if let data = try? JSONEncoder().encode(saved) {
+            UserDefaults.standard.set(data, forKey: checkpointKey)
+            checkpoint = saved
+        }
+    }
+
+    private func logObservation(_ sample: LocationSample?, event: String) {
+        guard let fieldLog, let tracker else { return }
+        do {
+            try fieldLog.append(FieldObservation(tracker, sample: sample, event: event))
+        } catch {
+            gps.stop()
+            locationWatchdog?.cancel()
+            trackerUnavailable()
+            self.fieldLog = nil
+            locationIssue = "תיעוד המיקום הופסק: לא ניתן לכתוב ליומן."
+        }
+    }
+
+    private func trackerUnavailable() {
+        tracker?.loseLocation()
+        sample = nil
+    }
+
     func startLive() {
         guard let route, canStartLive else { return }
         begin(route, mode: .driving)
         gps.start()
     }
 
-    func startSimulation(_ demo: Demo = .fullRoute, jumpTo target: Double? = nil) {
+    func startSimulation(_ demo: Demo = .fullRoute, jumpTo target: Double? = nil, resume saved: TripCheckpoint? = nil) {
         guard let route else { return }
         begin(route, mode: .simulation)
         if demo == .recordedRecovery, let url = Bundle.main.url(forResource: "SimulationRecovery381", withExtension: "json"),
@@ -232,7 +319,12 @@ final class DriverModel {
             replayStart = max(0, turn.meters - 170)
         }
         #endif
-        if let replayStart {
+        if let saved, saved.matches(route) {
+            tracker?.restore(saved)
+            simulatorTravel = saved.progress
+            simulationMotion.skipStops(before: saved.progress, in: route.stops)
+            acceptSimulation(at: saved.progress, elapsed: 1, speed: 0)
+        } else if let replayStart {
             prepareReplay(to: replayStart, route: route)
         } else if demo == .highwayExit, let turn = route.sections.flatMap(\.maneuvers).first(where: { [20, 21].contains($0.type) }) {
             prepareReplay(to: max(0, turn.meters - 150), route: route)
@@ -314,7 +406,7 @@ final class DriverModel {
     func recenter() {
         following = true
         cameraRequest += 1
-        if !isTrip && mode != .fixedLab && sample == nil { gps.start() }
+        if !isTracking && mode != .fixedLab && sample == nil { gps.start() }
     }
 
     func mapMovedByDriver() { following = false }
@@ -372,7 +464,7 @@ final class DriverModel {
             path = exit.path
             exitBranch = (exit.id, exit.ramp)
         }
-        tracker = TripTracker(route: visualRoute, roadPath: path)
+        tracker = TripTracker(route: visualRoute, roadPath: path, confirmStopDeparture: mode == .observation)
         sample = nil
         guidance = Guidance()
         speechCount = 0
@@ -383,7 +475,7 @@ final class DriverModel {
         cameraRequest += 1
         isPitched = true
         resumeIdleTimer = UIApplication.shared.isIdleTimerDisabled
-        UIApplication.shared.isIdleTimerDisabled = true
+        if mode != .observation { UIApplication.shared.isIdleTimerDisabled = true }
     }
 
     private func endTrip() {
@@ -405,6 +497,7 @@ final class DriverModel {
         sample = nil
         locationIssue = nil
         gps.stop()
+        fieldLog = nil
         pauseVoice()
     }
 
@@ -488,7 +581,13 @@ final class DriverModel {
         guard mode != .simulation else { return }
         locationIssue = nil
         receive(sample)
-        if !isTrip { gps.stop(); return }
+        if !isTracking { gps.stop(); return }
+        if tracker?.phase != .arrived && (mode != .observation || fieldLog != nil) {
+            armLocationWatchdog()
+        }
+    }
+
+    private func armLocationWatchdog() {
         locationWatchdog?.cancel()
         locationWatchdog = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(8)) } catch { return }
@@ -499,8 +598,8 @@ final class DriverModel {
     private func locationFailed(_ issue: String) {
         if mode == .simulation { return }
         locationIssue = issue
-        tracker?.loseLocation()
-        sample = nil
+        trackerUnavailable()
+        logObservation(nil, event: "locationUnavailable")
         recovery = nil
         pauseVoice()
     }
@@ -509,8 +608,24 @@ final class DriverModel {
         self.sample = sample
         guard var tracker else { return }
         let before = tracker.phase
+        let visitsBefore = tracker.visits
+        let arrivedStop = tracker.stopArrivalCode
         tracker.ingest(sample)
         self.tracker = tracker
+        if mode == .observation {
+            let event: String
+            if tracker.visits > visitsBefore { event = tracker.phase == .arrived ? "terminalArrival" : "stopDeparture" }
+            else if tracker.stopArrivalCode != arrivedStop { event = "stopArrival" }
+            else { event = "fix" }
+            logObservation(sample, event: event)
+            saveCheckpoint(force: event != "fix")
+            if tracker.phase == .arrived {
+                gps.stop()
+                locationWatchdog?.cancel()
+            }
+            return
+        }
+        if mode == .simulation { saveCheckpoint() }
         if tracker.phase == .onRoute && tracker.matched != nil {
             if simulatedDeviation && before == .offRoute {
                 simulatedDeviation = false
@@ -612,7 +727,11 @@ private final class DeviceLocation: NSObject, @preconcurrency CLLocationManagerD
         manager.pausesLocationUpdatesAutomatically = false
     }
 
-    func start() {
+    func start(background: Bool = false) {
+        let permitsBackground = (Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String])?
+            .contains("location") == true
+        manager.allowsBackgroundLocationUpdates = background && permitsBackground
+        manager.showsBackgroundLocationIndicator = background && permitsBackground
         active = true
         updateAuthorization()
     }
@@ -620,6 +739,7 @@ private final class DeviceLocation: NSObject, @preconcurrency CLLocationManagerD
     func stop() {
         active = false
         manager.stopUpdatingLocation()
+        manager.allowsBackgroundLocationUpdates = false
     }
 
     private func updateAuthorization() {

@@ -2,8 +2,11 @@ import SwiftUI
 
 struct RouteSearch: View {
     let routes: [BusRoute]
+    @Binding var favorites: String
     let select: (BusRoute) -> Void
     @State private var query = ""
+
+    private var favoriteIDs: Set<String> { Set(favorites.split(separator: ",").map(String.init)) }
 
     var body: some View {
         VStack(spacing: 14) {
@@ -17,10 +20,16 @@ struct RouteSearch: View {
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
             let results = routes.filter { $0.matches(query: query) }
             if !results.isEmpty {
+                let pinned = results.filter { favoriteIDs.contains($0.id) }
+                let unpinned = results.filter { !favoriteIDs.contains($0.id) }
                 ScrollView {
-                    VStack(spacing: 12) {
-                        ForEach(results.filter { $0.catalogGroup == nil }) { route in resultCard(route) }
-                        let groups = Dictionary(grouping: results.compactMap { route in
+                    LazyVStack(spacing: 12) {
+                        if !pinned.isEmpty {
+                            Text("מועדפים").font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+                            ForEach(pinned) { route in resultCard(route) }
+                        }
+                        ForEach(unpinned.filter { $0.catalogGroup == nil }) { route in resultCard(route) }
+                        let groups = Dictionary(grouping: unpinned.compactMap { route in
                             route.catalogGroup == nil ? nil : route
                         }, by: { $0.catalogGroup ?? "" })
                         ForEach(groups.keys.sorted(), id: \.self) { title in
@@ -57,6 +66,16 @@ struct RouteSearch: View {
                     Text(route.agency).font(.footnote).foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button {
+                    var ids = favoriteIDs
+                    if ids.remove(route.id) == nil { ids.insert(route.id) }
+                    favorites = ids.sorted().joined(separator: ",")
+                } label: {
+                    Image(systemName: favoriteIDs.contains(route.id) ? "star.fill" : "star")
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(favoriteIDs.contains(route.id) ? "הסרה ממועדפים" : "הוספה למועדפים")
             }
             if let index = route.variant, let total = route.variantCount, total > 1 {
                 Text("חלופה רשמית \(index) מתוך \(total)").font(.caption)

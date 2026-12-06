@@ -28,17 +28,22 @@ def direction(route):
     return start_city, finish_city
 
 
-def export(feed, feed_date, detail_cells):
+def export(feed, feed_date, detail_cells, include_381=False):
     agencies = {r["agency_id"]: r["agency_name"] for r in gtfs_rows(feed, "agency")}
     routes = {}
     for row in gtfs_rows(feed, "routes"):
         number = row["route_short_name"]
+        if include_381 and number == "381" and row["route_id"] in {"28084", "28085"}:
+            routes[row["route_id"]] = row
+            continue
         if number not in FAMILIES or agencies.get(row["agency_id"]) != AGENCY or row["route_type"] != "3":
             continue
         if set(direction(row)) == {BEER_SHEVA, FAMILIES[number]}:
             routes[row["route_id"]] = row
     expected = {(k, city) for k, town in FAMILIES.items() for city in (BEER_SHEVA, town)}
     actual = {(row["route_short_name"], direction(row)[1]) for row in routes.values()}
+    if include_381:
+        expected.update({("381", "ירושלים"), ("381", "הר חברון")})
     if actual != expected:
         raise ValueError(f"Unexpected official directions: {actual ^ expected}")
 
@@ -63,7 +68,7 @@ def export(feed, feed_date, detail_cells):
         route_id, shape_id = trip["route_id"], trip["shape_id"]
         times = sorted(visits[trip_id], key=lambda r: int(r["stop_sequence"]))
         pattern = tuple((r["stop_id"], r["pickup_type"], r["drop_off_type"]) for r in times)
-        key = (route_id, shape_id, pattern)
+        key = (route_id, trip["direction_id"], shape_id, pattern)
         if key in seen:
             continue
         seen.add(key)
@@ -79,10 +84,14 @@ def export(feed, feed_date, detail_cells):
         finish = "טנא עומרים" if finish == "טנא" else finish
         for index, (trip, path, stations, coverage, gaps) in enumerate(alternatives, 1):
             number = route["route_short_name"]
+            destination = finish
+            if number == "381" and finish == "הר חברון":
+                destination = route["route_long_name"].partition(" - ")[2].partition(": ")[2]
+            identity = route_id if number == "381" and index == 1 else f"{route_id}-v{index}"
             result.append(dict(
-                id=f"{route_id}-v{index}", officialRouteID=route_id, catalogGroup=GROUP,
-                variant=index, variantCount=len(alternatives), number=number, agency=AGENCY,
-                direction=trip["direction_id"], directionTitle=finish, tripID=trip["trip_id"],
+                id=identity, officialRouteID=route_id, catalogGroup=None if number == "381" else GROUP,
+                variant=index, variantCount=len(alternatives), number=number, agency=agencies[route["agency_id"]],
+                direction=trip["direction_id"], directionTitle=destination, tripID=trip["trip_id"],
                 shapeID=trip["shape_id"], feedDate=feed_date, source=SOURCE,
                 lengthMeters=round(path.length,3), geometry=[object_point(p) for p in path.points], stops=stations,
                 audit=dict(engine="GTFS", costing="bus", checkedAt=feed_date,
@@ -142,11 +151,12 @@ if __name__ == "__main__":
         parser.add_argument(name, type=Path)
     parser.add_argument("--feed-date", required=True)
     parser.add_argument("--coverage-report", type=Path)
+    parser.add_argument("--include-381", action="store_true")
     args = parser.parse_args()
     cells = set()
     inventory(args.cache, detail_cells=cells)
     with zipfile.ZipFile(args.feed) as feed:
-        routes, trip_count = export(feed, args.feed_date, cells)
+        routes, trip_count = export(feed, args.feed_date, cells, args.include_381)
     args.output.mkdir(parents=True, exist_ok=True)
     if args.coverage_report:
         args.coverage_report.write_text(json.dumps([
@@ -154,7 +164,11 @@ if __name__ == "__main__":
             for route in routes
         ], ensure_ascii=False, indent=2), encoding="utf8")
     for route in routes:
-        path = args.output / f"RouteElectra-{route['id']}.json"
+        stem = "Route381" if route["id"] == "28085" else "Route381Return" if route["id"] == "28084" else None
+        if stem is None:
+            prefix = "Route381" if route["number"] == "381" else "RouteElectra"
+            stem = f"{prefix}-{route['id']}"
+        path = args.output / (stem + ".json")
         public = {k: v for k, v in route.items() if k not in {"wzdfCoveragePercent", "wzdfGaps"}}
         path.write_text(json.dumps(public, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf8")
         print(route["id"], route["number"], route["directionTitle"], route["lengthMeters"],

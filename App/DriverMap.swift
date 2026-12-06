@@ -121,7 +121,7 @@ struct DriverMap: UIViewRepresentable {
                     map.setCenter(point.coordinate, zoomLevel: 13, direction: 0, animated: false)
                 }
             }
-            let displayedID = model.fixedReplay.map { "fixed-" + $0.course.rawValue } ?? model.displayedRoute.map { $0.id + (model.isTrip ? "-trip" : "-preview") }
+            let displayedID = model.fixedReplay.map { "fixed-" + $0.course.rawValue } ?? model.displayedRoute.map { $0.id + (model.isTracking ? "-trip" : "-preview") }
             if routeID != displayedID {
                 if !visibleStops.isEmpty { map.removeAnnotations(visibleStops) }
                 visibleStops = []
@@ -388,7 +388,7 @@ struct DriverMap: UIViewRepresentable {
                 }
                 return
             }
-            if model.isTrip, let fix = model.sample, let point = model.displayedPosition {
+            if model.isTracking, let fix = model.sample, let point = model.displayedPosition {
                 followDrive(map, point: point, fix: fix, course: model.heading,
                             path: model.tracker?.matched == nil ? nil : model.cameraPath,
                             progress: model.cameraProgress, junction: model.junctionCue,
