@@ -182,6 +182,7 @@ final class BusPilotUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-ui-testing", "-pause-legacy-replay-for-ui-test"]
+        app.launchArguments.append("-test-preview-roundabout")
         app.launch()
         let search = app.buttons["open-search"]
         XCTAssertTrue(search.waitForExistence(timeout: 20))
@@ -221,6 +222,9 @@ final class BusPilotUITests: XCTestCase {
         XCTAssertTrue(simulation.exists)
         simulation.tap()
         XCTAssertTrue(app.staticTexts["simulation-status"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["maneuver-text"].label.contains("כיכר"))
+        XCTAssertFalse(app.staticTexts["roundabout-exit"].exists)
+        capture(app, name: "04-simulation")
         XCTAssertTrue(app.buttons["end-trip"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["visited-progress"].firstMatch.exists)
         let recenter = app.buttons["recenter"]
@@ -232,9 +236,6 @@ final class BusPilotUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [loose], timeout: 8), .completed)
         recenter.tap()
         XCTAssertTrue(recenter.waitForNonExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["maneuver-text"].label.contains("כיכר"))
-        XCTAssertFalse(app.staticTexts["roundabout-exit"].exists)
-        capture(app, name: "04-simulation")
         openTripOptions(in: app)
         app.buttons["simulate-deviation"].tap()
         XCTAssertTrue(app.staticTexts["חרגת ממסלול הקו"].waitForExistence(timeout: 8))

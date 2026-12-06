@@ -225,8 +225,15 @@ final class DriverModel {
         simulatedDeviation = false
         simulatedDeviationTime = 0
         hasRecovered = false
-        if let target {
-            prepareReplay(to: target, route: route)
+        var replayStart = target
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-test-preview-roundabout"),
+           let turn = route.sections.flatMap(\.maneuvers).first(where: { $0.type == 26 }) {
+            replayStart = max(0, turn.meters - 170)
+        }
+        #endif
+        if let replayStart {
+            prepareReplay(to: replayStart, route: route)
         } else if demo == .highwayExit, let turn = route.sections.flatMap(\.maneuvers).first(where: { [20, 21].contains($0.type) }) {
             prepareReplay(to: max(0, turn.meters - 150), route: route)
         } else if demo == .laneApproach, let approach = firstLaneApproach(route) {
