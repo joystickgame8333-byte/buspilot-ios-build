@@ -261,9 +261,11 @@ def add_uncovered_detail_fallback(style, groups, features, detail_cells, regiona
             add(lines, label + "-detail", group, 13, 24, lambda p: cell(p, 0) in detail_cells, 0)
 
 
-def build(base, database, skins, output):
+def build(base, database, skins, output, guidance=None):
     if output.resolve() in {p.resolve() for p in (base,database,skins)}:
         raise ValueError("Choose a distinct output file")
+    if guidance is not None and output.resolve() == guidance.resolve():
+        raise ValueError("Output would overwrite guidance")
     with ZipFile(base) as app, ZipFile(skins) as resources:
         if app.read(APP+"tiles_nt.db") != database.read_bytes():
             raise ValueError("Cache differs from the embedded map")
@@ -291,6 +293,12 @@ def build(base, database, skins, output):
             }
         changes[INVENTORY] = json.dumps(map_inventory, ensure_ascii=False).encode()
         changes[COVERAGE] = json.dumps(coverage, sort_keys=True).encode()
+        guidance_name = APP + "BusPilotLocalGuidance.json"
+        if guidance is not None:
+            payload = guidance.read_bytes()
+            if not isinstance(json.loads(payload), dict):
+                raise ValueError("Invalid guidance manifest")
+            changes[guidance_name] = payload
         output.parent.mkdir(parents=True,exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=output.parent,delete=False) as temp:
             staged=Path(temp.name)
@@ -298,23 +306,24 @@ def build(base, database, skins, output):
             with ZipFile(staged,"w") as result:
                 for entry in app.infolist():
                     result.writestr(copy(entry), changes.get(entry.filename, app.read(entry.filename)))
-                for resource in (COVERAGE, INVENTORY):
-                    if resource not in app.namelist():
+                for resource in (COVERAGE, INVENTORY, guidance_name):
+                    if resource in changes and resource not in app.namelist():
                         result.writestr(resource, changes[resource])
             with ZipFile(staged) as result:
-                if (result.testzip() or any(result.read(n) != changes[n] for n in (COVERAGE, INVENTORY))
+                if (result.testzip() or any(result.read(n) != changes[n] for n in (COVERAGE, INVENTORY, guidance_name) if n in changes)
                         or any(result.read(n) != changes.get(n, app.read(n)) for n in app.namelist())):
                     raise ValueError("Bundle integrity failed")
             staged.replace(output)
         finally:
             staged.unlink(missing_ok=True)
         print({level: sum(len(v) for k,v in groups.items() if k[0] == level) for level in sorted({k[0] for k in groups})})
-        print("Style layers by theme:", {name: len(json.loads(data)["layers"]) for name, data in changes.items() if name not in (COVERAGE, INVENTORY)})
+        print("Style layers by theme:", {name: len(json.loads(data)["layers"]) for name, data in changes.items() if name not in (COVERAGE, INVENTORY, guidance_name)})
 
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     for name in ("base","database","skins","output"):
         parser.add_argument(name,type=Path)
+    parser.add_argument("--guidance", type=Path)
     args=parser.parse_args()
-    build(args.base,args.database,args.skins,args.output)
+    build(args.base,args.database,args.skins,args.output,args.guidance)

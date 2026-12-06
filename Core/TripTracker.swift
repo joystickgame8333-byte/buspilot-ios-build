@@ -158,3 +158,43 @@ struct Guidance {
         return nil
     }
 }
+
+struct SimulationMotion {
+    private var stopIndex = 0
+    private var dwell = 0
+    private var speed = 0.0
+
+    mutating func skipStops(before meters: Double, in stops: [Stop]) {
+        stopIndex = stops.firstIndex { $0.meters >= meters } ?? stops.count
+    }
+
+    mutating func advance(from meters: Double, path: RoutePath, stops: [Stop], maneuver: Maneuver?)
+        -> (meters: Double, speed: Double) {
+        if dwell > 0 {
+            dwell -= 1
+            return (meters, 0)
+        }
+        let ahead = min(path.length, meters + 45)
+        let bend = angularDifference(path.bearing(at: meters), path.bearing(at: ahead))
+        var target = bend > 24 ? 10.0 : 23.0
+        if let maneuver, (0...105).contains(maneuver.meters - meters) {
+            let approach = max(0, maneuver.meters - meters)
+            let cornerSpeed = maneuver.junctionKind == .exit ? 13.0 : 6.5
+            target = min(target, sqrt(cornerSpeed * cornerSpeed + 2.2 * approach))
+        }
+        let stop = stops.indices.contains(stopIndex) ? stops[stopIndex] : nil
+        if let stop {
+            let distance = max(0, stop.meters - meters)
+            if distance < 0.7 {
+                dwell = 11
+                stopIndex += 1
+                speed = 0
+                return (stop.meters, 0)
+            }
+            target = min(target, sqrt(2.6 * distance))
+        }
+        speed += max(-1.2, min(0.55, target - speed))
+        let stopLimit = stop?.meters ?? path.length
+        return (min(path.length, stopLimit, meters + speed * 0.25), speed)
+    }
+}

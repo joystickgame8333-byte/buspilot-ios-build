@@ -6,6 +6,21 @@ struct ManeuverCard: View {
     var body: some View {
         VStack(spacing: 5) {
             maneuver
+            if let name = model.nextInstruction?.streetName, !name.isEmpty {
+                Text(name)
+                    .font(.subheadline.weight(.semibold)).lineLimit(1)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 5)
+                    .background(Color(red: 0.30, green: 0.17, blue: 0.51), in: Capsule())
+                    .accessibilityIdentifier("upcoming-street")
+            }
+            if let second = model.secondInstruction {
+                Text("ואז · \(second.compactInstruction)")
+                    .font(.caption.weight(.semibold)).lineLimit(1)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(.regularMaterial, in: Capsule())
+                    .accessibilityIdentifier("second-maneuver")
+            }
             if let guide = model.laneGuide {
                 LaneStrip(guide: guide)
             } else if let turn = model.nextInstruction, [20, 21].contains(turn.type),
@@ -182,8 +197,10 @@ struct TripFooter: View {
                     if let stop = model.tracker?.nextStop {
                         Text(stop.name).font(.subheadline.weight(.bold)).lineLimit(1)
                         if let tracker = model.tracker {
-                            Text("#\(stop.code) · \(metric(max(0, stop.meters - tracker.progress)))")
+                            let distance = max(0, stop.meters - tracker.progress)
+                            Text("\(min(tracker.visits + 1, tracker.route.stops.count))/\(tracker.route.stops.count) · #\(stop.code) · \(metric(distance))")
                                 .font(.caption.weight(.medium)).monospacedDigit()
+                                .foregroundStyle(distance < 50 ? Palette.teal : Color.primary)
                                 .accessibilityIdentifier("next-stop")
                         }
                     } else { Text("סוף המסלול").font(.subheadline.weight(.bold)) }
@@ -208,6 +225,19 @@ struct TripFooter: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("סיום הנסיעה")
                 .accessibilityIdentifier("end-trip")
+            }
+            if let tracker = model.tracker, tracker.phase != .arrived {
+                HStack(spacing: 6) {
+                    if let stop = tracker.nextStop, stop.meters - tracker.progress < 50 {
+                        Label("מתקרבים לתחנה", systemImage: "bell.badge")
+                            .foregroundStyle(Palette.teal)
+                            .accessibilityIdentifier("station-approach")
+                    }
+                    Spacer(minLength: 0)
+                    Text(metric(tracker.remainingMeters))
+                    Text("· \(Int(ceil(tracker.route.scheduledTimeRemaining(at: tracker.progress) / 60))) דק׳ לפי הלו״ז")
+                }
+                .font(.caption2.weight(.semibold)).padding(.horizontal, 4)
             }
             if expanded {
                 details
@@ -269,6 +299,29 @@ struct TripFooter: View {
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(colorScheme == .dark ? Palette.mint : Palette.teal)
+                if let route = model.route {
+                    Menu("דילוג בסימולציה", systemImage: "forward.end") {
+                        Menu("תחנות") {
+                            ForEach(route.stops) { stop in
+                                Button("\(stop.sequence) · \(stop.name)") {
+                                    model.startSimulation(jumpTo: max(0, stop.meters - 80))
+                                }
+                            }
+                        }
+                        let maneuvers = route.sections.flatMap(\.maneuvers)
+                        if !maneuvers.isEmpty {
+                            Menu("תמרונים") {
+                                ForEach(maneuvers) { turn in
+                                    Button("\(metric(turn.meters)) · \(turn.compactInstruction)") {
+                                        model.startSimulation(jumpTo: max(0, turn.meters - 105))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .font(.caption)
+                    .accessibilityIdentifier("simulation-jump")
+                }
                 if ProcessInfo.processInfo.arguments.contains("-ui-testing") {
                     Text("הנחיות קוליות \(model.speechCount)")
                         .font(.caption2)

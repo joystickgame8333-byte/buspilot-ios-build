@@ -23,6 +23,8 @@ struct Maneuver: Codable, Identifiable, Sendable {
     let turnSpeech: String
     var roundaboutExit: Int? = nil
     var laneGuide: LaneGuide? = nil
+    var streetName: String? = nil
+    var roadGeometry: [Point]? = nil
 
     var displayInstruction: String { hebrewOnly(instruction) }
     var compactInstruction: String {
@@ -123,7 +125,7 @@ struct BusRoute: Codable, Identifiable, Sendable {
     var variantCount: Int? = nil
     var lengthMeters: Double? = nil
 
-    var isGeometryOnly: Bool { sections.isEmpty && audit.verdict == "geometry-only" }
+    var isGeometryOnly: Bool { audit.verdict == "geometry-only" }
 
     var destination: String { directionTitle ?? stops.last?.name ?? "" }
 

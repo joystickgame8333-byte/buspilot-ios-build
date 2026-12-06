@@ -76,9 +76,9 @@ def package(binary_ipa, database, output, waze_ipa):
                 raise ValueError("Supply a clean unsigned build without a bundled cache.")
             info = plistlib.loads(source.read(APP + "Info.plist"))
             if (info["CFBundleIdentifier"], info["CFBundleShortVersionString"], info["CFBundleVersion"]) != (
-                "app.buspilot.driver.lab", "0.6.7", "15"
+                "app.buspilot.driver.lab", "0.6.8", "16"
             ):
-                raise ValueError("Supply the BusPilot 0.6.7 device build.")
+                raise ValueError("Supply the BusPilot 0.6.8 device build.")
             if struct.unpack_from("<II", source.read(APP + "BusPilot")) != (0xFEEDFACF, 0x0100000C):
                 raise ValueError("The app is not an arm64 device build.")
             with ZipFile(staged, "w", ZIP_DEFLATED) as release:

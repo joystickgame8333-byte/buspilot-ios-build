@@ -47,7 +47,11 @@ struct DriveCamera {
         let speed = min(36, max(0, speed))
         let approach = remaining.map { junction.focus(distance: $0, speed: speed) } ?? 0
         let lookahead = 15 + speed * 1.55 - approach * 8
-        let upcoming = path.map { $0.bearing(at: min($0.length, progress + lookahead)) } ?? course
+        let upcoming = path.map { road -> Double in
+            let start = road.position(at: progress)
+            let end = road.position(at: min(road.length, progress + lookahead))
+            return start.distance(to: end) > 4 ? start.bearing(to: end) : course
+        } ?? course
         let bend = Self.delta(upcoming, from: course)
         let target = course + min(75, max(-75, bend)) * (0.18 + approach * 0.46)
         let dt = min(0.6, max(0.06, elapsed))

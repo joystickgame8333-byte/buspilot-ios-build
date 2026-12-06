@@ -205,6 +205,26 @@ if !routeURLs.isEmpty {
         }
         check(trip.phase == .arrived && trip.visits == variant.stops.count,
               "Replay missed stations on \(variant.id) (visited \(trip.visits) of \(variant.stops.count))")
+        var motion = SimulationMotion()
+        var replay = TripTracker(route: variant)
+        var meters = 0.0
+        var count = 0
+        var stopped = 0
+        var peak = 0.0
+        while replay.phase != .arrived && count < 80_000 {
+            count += 1
+            let tick = motion.advance(from: meters, path: replay.path, stops: variant.stops,
+                                      maneuver: replay.nextManeuver)
+            check(tick.meters >= meters, "Simulation moved backward")
+            if tick.speed == 0 { stopped += 1 }
+            peak = max(peak, tick.speed)
+            meters = tick.meters
+            replay.ingest(LocationSample(point: replay.path.position(at: meters), course: replay.path.bearing(at: meters),
+                                         speed: tick.speed, accuracy: 4, time: Double(count) / 4))
+        }
+        check(replay.phase == .arrived && replay.visits == variant.stops.count
+                 && stopped >= variant.stops.count - 1 && peak > 17,
+              "Variable-speed replay failed for \(variant.id) (visited \(replay.visits) of \(variant.stops.count))")
         print("PASS official route \(variant.number) \(variant.id) · \(trip.visits) stops")
     }
     check(Set(directions.keys) == ["250", "252", "253", "254", "440"]

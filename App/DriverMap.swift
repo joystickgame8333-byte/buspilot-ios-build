@@ -312,12 +312,14 @@ struct DriverMap: UIViewRepresentable {
             let replay = model.fixedReplay
             let junction = replay.flatMap { $0.tracker.junctionCue(speed: $0.sample?.speed ?? 0) }
             let exit = model.exitBranch
-            let showExit = replay == nil && model.isTrip && model.recovery == nil
-                && exit != nil && exit?.id == model.nextInstruction?.id && (model.instructionDistance ?? .infinity) <= 400
-            let focusMeters = showExit ? model.nextInstruction?.meters : junction?.meters
+            let nearby = model.isTrip && model.recovery == nil && (model.instructionDistance ?? .infinity) <= 260
+                ? model.nextInstruction : nil
+            let showExit = exit != nil && exit?.id == nearby?.id
+            let branch = showExit ? exit?.points : nearby?.roadGeometry
+            let focusMeters = branch != nil ? nearby?.meters : junction?.meters
             if focusMeters != lastJunction, let junctionSource {
-                if showExit, let exit {
-                    junctionSource.shape = line(exit.points)
+                if let branch {
+                    junctionSource.shape = line(branch)
                 } else if let junction, let path = replay?.tracker.route.path {
                     // This is the connected WZDF roadway centerline.
                     let bounds = max(0, junction.meters - 4)...min(path.length, junction.meters + 42)

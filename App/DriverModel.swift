@@ -51,6 +51,7 @@ final class DriverModel {
     private var locationWatchdog: Task<Void, Never>?
     private var recoveryTask: Task<Void, Never>?
     private var recoveryAttempt = 0
+    private var simulationMotion = SimulationMotion()
     private var simulatorTravel = 0.0
     private var simulatorClock = 0.0
     private var simulatedDeviationTime = 0.0
@@ -62,10 +63,18 @@ final class DriverModel {
 
     init() {
         let files = Bundle.main.urls(forResourcesWithExtension: "json", subdirectory: nil) ?? []
+        let supplemental = Bundle.main.url(forResource: "BusPilotLocalGuidance", withExtension: "json")
+            .flatMap { try? Data(contentsOf: $0) }
+            .flatMap { try? JSONDecoder().decode([String: [InstructionSection]].self, from: $0) } ?? [:]
         routes = files.filter { $0.lastPathComponent.hasPrefix("Route") }.compactMap { url in
             do {
-                let route = try JSONDecoder().decode(BusRoute.self, from: Data(contentsOf: url))
+                var route = try JSONDecoder().decode(BusRoute.self, from: Data(contentsOf: url))
                 try route.validate()
+                if let additional = supplemental[route.id] {
+                    var combined = route
+                    combined.sections = (route.sections + additional).sorted { $0.start < $1.start }
+                    if (try? combined.validate()) != nil { route = combined }
+                }
                 return route
             } catch {
                 return nil
@@ -130,6 +139,13 @@ final class DriverModel {
         if let recovery { return recovery.maneuvers.first { $0.meters >= recoveryAlong - 7 } }
         return tracker.matched == nil ? nil : tracker.nextManeuver
     }
+    var secondInstruction: Maneuver? {
+        guard recovery == nil, let first = nextInstruction, let tracker,
+              first.meters - tracker.progress <= 120 else { return nil }
+        return tracker.route.sections.lazy.flatMap(\.maneuvers)
+            .first { $0.meters > first.meters && $0.meters - first.meters <= 110 }
+    }
+
     private(set) var exitBranch: (id: String, points: [Point])?
     var hasRecoveryScenario: Bool {
         route?.id == "28085" && Bundle.main.url(forResource: "SimulationRecovery381", withExtension: "json") != nil
@@ -196,7 +212,7 @@ final class DriverModel {
         gps.start()
     }
 
-    func startSimulation(_ demo: Demo = .fullRoute) {
+    func startSimulation(_ demo: Demo = .fullRoute, jumpTo target: Double? = nil) {
         guard let route else { return }
         begin(route, mode: .simulation)
         if demo == .recordedRecovery, let url = Bundle.main.url(forResource: "SimulationRecovery381", withExtension: "json"),
@@ -204,17 +220,21 @@ final class DriverModel {
             armedScenario = try? RecoveryScenario.load(data, for: route)
         }
         simulatorTravel = 0
+        simulationMotion = SimulationMotion()
         simulatorClock = 0
         simulatedDeviation = false
         simulatedDeviationTime = 0
         hasRecovered = false
-        if demo == .highwayExit, let turn = route.sections.flatMap(\.maneuvers).first(where: { [20, 21].contains($0.type) }) {
+        if let target {
+            prepareReplay(to: target, route: route)
+        } else if demo == .highwayExit, let turn = route.sections.flatMap(\.maneuvers).first(where: { [20, 21].contains($0.type) }) {
             prepareReplay(to: max(0, turn.meters - 150), route: route)
         } else if demo == .laneApproach, let approach = firstLaneApproach(route) {
             prepareReplay(to: max(0, approach.beginMeters - 18), route: route)
         } else {
             acceptSimulation(at: 0, elapsed: 1)
         }
+        simulationMotion.skipStops(before: simulatorTravel, in: route.stops)
         playback = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { break }
@@ -316,6 +336,9 @@ final class DriverModel {
         #endif
         self.mode = mode
         verifiedExitIDs = localRoads.map.map { OfficialRoadMatch.verifiedExits(route, map: $0) } ?? []
+        verifiedExitIDs.formUnion(route.sections.flatMap(\.maneuvers).filter {
+            $0.id.hasPrefix("wzdf-") && $0.roundaboutExit != nil
+        }.map(\.id))
         var path = localRoads.map.map { OfficialRoadMatch.build(route, map: $0) } ?? RoutePath(route.geometry)
         if route.id == "28085", let map = localRoads.map {
             for course in FixedCourse.allCases {
@@ -323,6 +346,13 @@ final class DriverModel {
                 let band = course == .city ? 45_400.0...46_250.0 : 8_800.0...10_800.0
                 path = path.aligned(to: replay.tracker.route.path, within: band) ?? path
             }
+        }
+        for turn in route.sections.lazy.flatMap(\.maneuvers) where turn.type == 26 {
+            guard let vertices = turn.roadGeometry, vertices.count >= 2, vertices.allSatisfy(\.valid) else { continue }
+            let ring = RoutePath(vertices)
+            let lower = max(0, turn.meters - 15)
+            let upper = min(path.length, turn.meters + ring.length + 25)
+            path = path.aligned(to: ring, within: lower...upper) ?? path
         }
         var visualRoute = route
         exitBranch = nil
@@ -383,8 +413,14 @@ final class DriverModel {
             if let scenario = activeScenario {
                 advanceRecoveryReplay(scenario)
             } else {
-                simulatorTravel = min(path.length, simulatorTravel + 4.25)
-                acceptSimulation(at: simulatorTravel, elapsed: 0.25)
+                guard let current = tracker else { break }
+                // Recorded recovery keeps its capture timing. Free playback uses a variable-speed profile.
+                let motion = armedScenario != nil
+                    ? (meters: min(path.length, simulatorTravel + 4.25), speed: 17.0)
+                    : simulationMotion.advance(from: simulatorTravel, path: path,
+                                               stops: current.route.stops, maneuver: nextInstruction)
+                simulatorTravel = motion.meters
+                acceptSimulation(at: simulatorTravel, elapsed: 0.25, speed: motion.speed)
                 if let scenario = armedScenario, simulatorTravel >= scenario.trigger { beginRecoveryReplay(scenario) }
             }
             if tracker?.phase == .arrived { break }
@@ -427,12 +463,12 @@ final class DriverModel {
         }
     }
 
-    private func acceptSimulation(at meters: Double, elapsed: Double, displaced: Bool = false) {
+    private func acceptSimulation(at meters: Double, elapsed: Double, displaced: Bool = false, speed: Double = 17) {
         guard let path = tracker?.path else { return }
         simulatorClock += elapsed
         let actual = path.position(at: meters)
         let point = displaced ? Point(lat: actual.lat + 0.0011, lon: actual.lon) : actual
-        receive(LocationSample(point: point, course: path.bearing(at: meters), speed: 17,
+        receive(LocationSample(point: point, course: path.bearing(at: meters), speed: speed,
                                accuracy: 4, time: simulatorClock))
     }
 
@@ -475,7 +511,8 @@ final class DriverModel {
                 requestPending = false
                 recoveryAttempt += 1
             }
-            if let cue = guidance.cue(for: tracker, speed: max(0, sample.speed)) { speak(cue) }
+            if tracker.nextManeuver?.id.hasPrefix("wzdf-") != true,
+               let cue = guidance.cue(for: tracker, speed: max(0, sample.speed)) { speak(cue) }
         } else if before != tracker.phase, tracker.phase == .offRoute || tracker.phase == .missedStop {
             pauseVoice()
             if mode == .driving, let meters = tracker.recoveryTarget { requestRecovery(sample, meters: meters) }
