@@ -23,7 +23,7 @@ struct RouteSearch: View {
                 let pinned = results.filter { favoriteIDs.contains($0.id) }
                 let unpinned = results.filter { !favoriteIDs.contains($0.id) }
                 ScrollView {
-                    LazyVStack(spacing: 12) {
+                    VStack(spacing: 12) {
                         if !pinned.isEmpty {
                             Text("מועדפים").font(.headline).frame(maxWidth: .infinity, alignment: .leading)
                             ForEach(pinned) { route in resultCard(route) }

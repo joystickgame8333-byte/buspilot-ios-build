@@ -144,6 +144,7 @@ final class DriverModel {
             }
             return fixedReplay.sample?.point
         }
+        if mode == .observation && tracker?.phase == .inaccurate { return nil }
         return tracker?.matched?.point ?? sample?.point
     }
     var nextInstruction: Maneuver? {
@@ -234,6 +235,9 @@ final class DriverModel {
             return
         }
         saveCheckpoint(force: true)
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-test-passive-screen") { return }
+        #endif
         gps.start(background: true)
         armLocationWatchdog()
     }

@@ -91,6 +91,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -o pipefail
+          if ! command -v xcodegen > /dev/null; then HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen; fi
           mv LabFixtures "$RUNNER_TEMP/test-fixtures"
           xcodegen generate
           xcodebuild -project BusPilot.xcodeproj -scheme BusPilot -configuration Release \
@@ -104,6 +105,8 @@ jobs:
           test -s "$app/Route381.json"
           test -s "$app/Route381Return.json"
           for route in Data/RouteElectra-*.json; do cmp "$route" "$app/${route##*/}"; done
+          test "$(/usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes:0' "$app/Info.plist")" = location
+          test -n "$(/usr/libexec/PlistBuddy -c 'Print :NSLocationWhenInUseUsageDescription' "$app/Info.plist")"
           test -s "$app/WZDFDay.json"
           test -s "$app/WZDFNight.json"
           test ! -e "$app/BusPilotDay.json"

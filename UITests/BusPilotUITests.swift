@@ -1,6 +1,35 @@
 import XCTest
 
 final class BusPilotUITests: XCTestCase {
+    func testPassiveGPSIsSeparateFromSimulationAndLiveNavigation() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-test-passive-screen"]
+        app.launch()
+        let search = app.buttons["open-search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 20))
+        search.tap()
+        let query = app.textFields["route-query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 10))
+        query.tap()
+        query.typeText("381")
+        app.buttons["show-route-28085"].tap()
+        app.buttons["start-options"].tap()
+        XCTAssertTrue(app.staticTexts["live-blocked"].waitForExistence(timeout: 10))
+        app.buttons["start-field-observation"].tap()
+        XCTAssertTrue(app.staticTexts["field-mode-status"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["maneuver-text"].exists)
+        XCTAssertFalse(app.staticTexts["simulation-status"].exists)
+        app.terminate()
+        app.launch()
+        let resume = app.buttons["resume-trip"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 12))
+        resume.tap()
+        XCTAssertTrue(app.staticTexts["field-mode-status"].waitForExistence(timeout: 10))
+        app.buttons["finish-field-observation"].tap()
+        XCTAssertTrue(app.buttons["start-options"].waitForExistence(timeout: 10))
+    }
+
     func testFixedRouteLabShowsNativeCameraAndVerifiedGeometryCues() {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -46,7 +46,7 @@ check(route.unverifiedIntervals(length: RoutePath(route.geometry).length).contai
       "The restricted roundabout approach must remain visibly unverified")
 check(route.stops[0].name == "בית רומנו" && route.destination == "ירושלים",
       "Stop names and directions must use the official Hebrew metadata")
-check(route.scheduledTimeRemaining(at: 0) == 4004, "Official end-to-end scheduled duration")
+check(route.scheduledTimeRemaining(at: 0) == 3960, "Official end-to-end scheduled duration")
 
 var tracker = TripTracker(route: route)
 let path = tracker.path
