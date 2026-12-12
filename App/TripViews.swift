@@ -33,6 +33,24 @@ struct ManeuverCard: View {
             }
             if let guide = model.laneGuide {
                 LaneStrip(guide: guide)
+            } else if let count = model.currentLaneCount {
+                HStack(spacing: 10) {
+                    HStack(spacing: 3) {
+                        ForEach(0..<count, id: \.self) { _ in
+                            RoundedRectangle(cornerRadius: 2).fill(Color.white.opacity(0.50))
+                                .frame(width: 6, height: 19)
+                        }
+                    }
+                    .accessibilityHidden(true)
+                    Text("\(count) נתיבים").font(.subheadline.bold())
+                    Spacer(minLength: 0)
+                    Text("ללא המלצה על נתיב").font(.caption)
+                }
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .foregroundStyle(.white)
+                .background(Palette.ink, in: RoundedRectangle(cornerRadius: 13))
+                .accessibilityIdentifier("segment-lane-count")
             } else if let turn = model.nextInstruction, [10, 15].contains(turn.type),
                       let meters = model.instructionDistance, meters <= 210, turn.roadTitle != nil {
                 Label(turn.type == 10 ? "פנייה ימינה" : "פנייה שמאלה",
@@ -83,7 +101,7 @@ struct ManeuverCard: View {
                     .lineLimit(2)
                     .accessibilityIdentifier("maneuver-text")
                 if let turn = model.nextInstruction, turn.roadTitle != nil,
-                   ![10, 15].contains(turn.type) || (model.instructionDistance ?? 0) > 210 || model.laneGuide != nil {
+                   ![10, 15].contains(turn.type) || (model.instructionDistance ?? 0) > 210 || model.laneGuide != nil || model.currentLaneCount != nil {
                     Text(turn.compactInstruction.components(separatedBy: " אל ").first ?? headline)
                         .font(.subheadline.weight(.medium)).lineLimit(1)
                 }
@@ -333,6 +351,11 @@ struct TripFooter: View {
                 .foregroundStyle(colorScheme == .dark ? Palette.mint : Palette.teal)
                 if let route = model.route {
                     Menu("דילוג בסימולציה", systemImage: "forward.end") {
+                        if let band = route.laneInventory?.bands.first(where: { $0.count >= 4 && $0.end - $0.start >= 65 }) {
+                            Button("בדיקת מספר נתיבים · \(band.count)") {
+                                model.startSimulation(jumpTo: band.start + 2)
+                            }
+                        }
                         Menu("תחנות") {
                             ForEach(route.stops) { stop in
                                 Button("\(stop.sequence) · \(stop.name)") {

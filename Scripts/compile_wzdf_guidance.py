@@ -360,10 +360,10 @@ def for_route(route, incoming, outgoing):
         if not any(abs(cue[0] - trusted[0]) < 18 for trusted in result):
             result.append(cue)
 
-    # Pilot only, up to the ninth scheduled stop. Preserve priority of turns.
-    if route["id"] == "27925-v1":
+    # Preserve existing provider sections. Through movements require a matching named arm.
+    if not route["sections"]:
         for node,at,offset in sorted(route_candidates(ref, outgoing),key=lambda x:x[1]):
-            if offset > 5 or at > route["stops"][8]["meters"] or any(abs(c[0]-at)<125 for c in result):
+            if offset > 5 or any(abs(c[0]-at)<125 for c in result):
                 continue
             cue = through_junction(node, at, ref, incoming, outgoing)
             if cue:
@@ -407,7 +407,7 @@ def generate(cache, routes_folder):
     result = {route["id"]:for_route(route,incoming,outgoing) for route in routes}
     for id,sections in result.items():
         turns = [t for s in sections for t in s["maneuvers"]]
-        stats = {t:sum(x["type"]==t for x in turns) for t in (10,15,20,21,26,27)}
+        stats = {t:sum(x["type"]==t for x in turns) for t in (8,10,15,20,21,26,27)}
         print(id,stats,"verified exit numbers",sum(t["roundaboutExit"] is not None for t in turns))
     return result
 

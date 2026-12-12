@@ -48,7 +48,6 @@ struct DriverMap: UIViewRepresentable {
         private var destinationSource: MLNShapeSource?
         private var progressSource: MLNShapeSource?
         private var returnSource: MLNShapeSource?
-        private var gapSource: MLNShapeSource?
         private var maneuverSource: MLNShapeSource?
         private var junctionSource: MLNShapeSource?
         private var lastJunction: Double?
@@ -109,7 +108,6 @@ struct DriverMap: UIViewRepresentable {
                 destinationSource = nil
                 progressSource = nil
                 returnSource = nil
-                gapSource = nil
                 maneuverSource = nil
                 junctionSource = nil
                 numberLabels = nil
@@ -147,7 +145,6 @@ struct DriverMap: UIViewRepresentable {
             destinationSource = addRouteLayers(to: style, night: night)
             progressSource = style.source(withIdentifier: "pilot-traveled") as? MLNShapeSource
             returnSource = style.source(withIdentifier: "pilot-rejoin") as? MLNShapeSource
-            gapSource = style.source(withIdentifier: "pilot-unverified") as? MLNShapeSource
             maneuverSource = style.source(withIdentifier: "pilot-maneuver") as? MLNShapeSource
             junctionSource = style.source(withIdentifier: "pilot-junction") as? MLNShapeSource
             lastJunction = nil
@@ -262,15 +259,11 @@ struct DriverMap: UIViewRepresentable {
             if needRouteRedraw, let destinationSource {
                 if let replay = model.fixedReplay {
                     destinationSource.shape = line(replay.tracker.route.path.points)
-                    gapSource?.shape = nil
                 } else if let route = model.displayedRoute {
                     let path = model.tracker?.path ?? RoutePath(route.geometry)
-                    let bands = route.sections.map { $0.start...$0.end }
-                    destinationSource.shape = traces(path, within: bands, upTo: path.length)
-                    gapSource?.shape = traces(path, within: route.unverifiedIntervals(length: path.length), upTo: path.length)
+                    destinationSource.shape = line(path.points)
                 } else {
                     destinationSource.shape = nil
-                    gapSource?.shape = nil
                 }
                 needRouteRedraw = false
             }
@@ -280,9 +273,7 @@ struct DriverMap: UIViewRepresentable {
                 if let replay = model.fixedReplay {
                     progressSource.shape = line(replay.tracker.route.path.prefix(to: progress))
                 } else if let tracker = model.tracker {
-                    progressSource.shape = tracker.route.isGeometryOnly ? line(tracker.path.prefix(to: progress))
-                        : traces(tracker.path, within: tracker.route.sections.map { $0.start...$0.end },
-                                 upTo: progress)
+                    progressSource.shape = line(tracker.path.prefix(to: progress))
                 } else {
                     progressSource.shape = nil
                 }
@@ -317,7 +308,17 @@ struct DriverMap: UIViewRepresentable {
             let nearby = model.isTrip && model.recovery == nil && (model.instructionDistance ?? .infinity) <= 260
                 ? model.nextInstruction : nil
             let showExit = exit != nil && exit?.id == nearby?.id
-            let branch = showExit ? exit?.points : nearby?.roadGeometry
+            // Use the same matched path as the itinerary to avoid a second, offset purple stroke.
+            let branch: [Point]?
+            if showExit {
+                branch = exit?.points
+            } else if let turn = nearby, let path = model.tracker?.path, turn.type != 8,
+                      turn.meters < path.length, turn.junctionKind != nil {
+                let span = turn.type == 26 ? turn.roadGeometry.map { RoutePath($0).length } ?? 0 : 32
+                branch = span > 0 ? path.slice(max(0,turn.meters - 4)...min(path.length,turn.meters + span)) : nil
+            } else {
+                branch = nil
+            }
             let focusMeters = branch != nil ? nearby?.meters : junction?.meters
             if focusMeters != lastJunction, let junctionSource {
                 if let branch {
@@ -466,15 +467,6 @@ struct DriverMap: UIViewRepresentable {
                           completionHandler: nil)
         }
 
-        private func traces(_ path: RoutePath, within bands: [ClosedRange<Double>], upTo progress: Double) -> MLNShape? {
-            let shapes = bands.compactMap { band -> MLNPolylineFeature? in
-                let end = min(band.upperBound, progress)
-                guard end > band.lowerBound else { return nil }
-                return line(path.slice(band.lowerBound...end))
-            }
-            return shapes.isEmpty ? nil : MLNShapeCollectionFeature(shapes: shapes)
-        }
-
         private func line(_ points: [Point]) -> MLNPolylineFeature? {
             guard points.count >= 2 else { return nil }
             var coordinates = points.map(\.coordinate)
@@ -486,9 +478,8 @@ struct DriverMap: UIViewRepresentable {
             let itinerary = MLNShapeSource(identifier: "pilot-itinerary", shape: nil, options: [.simplificationTolerance: 0])
             let traveled = MLNShapeSource(identifier: "pilot-traveled", shape: nil, options: [.simplificationTolerance: 0])
             let rejoin = MLNShapeSource(identifier: "pilot-rejoin", shape: nil, options: [.simplificationTolerance: 0])
-            let unverified = MLNShapeSource(identifier: "pilot-unverified", shape: nil, options: [.simplificationTolerance: 0])
             let junction = MLNShapeSource(identifier: "pilot-junction", shape: nil, options: [.simplificationTolerance: 0])
-            [itinerary, traveled, rejoin, unverified, junction].forEach(style.addSource)
+            [itinerary, traveled, rejoin, junction].forEach(style.addSource)
             let active = night ? UIColor(red: 0.74, green: 0.60, blue: 1.0, alpha: 1)
                 : UIColor(red: 0.39, green: 0.21, blue: 0.82, alpha: 1)
             let traveledColor = UIColor(red: 0.47, green: 0.43, blue: 0.57, alpha: 1)
@@ -500,7 +491,6 @@ struct DriverMap: UIViewRepresentable {
             for (id, source, color, width) in [("pilot-casing", itinerary, border, 12.0),
                                                ("pilot-line", itinerary, active, 9.0),
                                                ("pilot-done", traveled, traveledColor, 7.0),
-                                               ("pilot-gaps", unverified, UIColor.systemPink, 5.0),
                                                ("pilot-alternate", rejoin, UIColor.systemOrange, 6.0),
                                                ("pilot-junction-outline", junction, border, 13.0),
                                                ("pilot-junction-branch", junction, active, 10.5)] {
@@ -512,7 +502,7 @@ struct DriverMap: UIViewRepresentable {
                                               parameters: nil,
                                               stops: NSExpression(forConstantValue: [9: width * 0.47, 13: width * 0.68,
                                                                                       16: width, 19: width * 1.38]))
-                if id == "pilot-alternate" || id == "pilot-gaps" {
+                if id == "pilot-alternate" {
                     layer.lineDashPattern = NSExpression(forConstantValue: [2, 2])
                 }
                 if let labels = roadLabels {
@@ -652,14 +642,16 @@ private final class TurnSigns {
             layout(on: map)
             return
         }
-        top = model.laneGuide != nil || model.secondInstruction != nil ? 250 : 195
+        top = model.laneGuide != nil || model.currentLaneCount != nil || model.secondInstruction != nil ? 250 : 195
         var seen = Set<String>()
         for turn in tracker.route.sections.lazy.flatMap(\.maneuvers) {
             let distance = turn.meters - tracker.progress
             if distance > 2500 { break }
             guard distance > 0, let title = turn.roadTitle else { continue }
             // Anchor the outgoing road at its exit when a paired roundabout instruction exists.
-            if turn.type == 26, turn.roundaboutExit != nil { continue }
+            if turn.type == 26, tracker.route.sections.lazy.flatMap(\.maneuvers).contains(where: {
+                $0.type == 27 && $0.meters > turn.meters && $0.meters - turn.meters < 180 && $0.roadTitle == title
+            }) { continue }
             guard seen.insert(title).inserted else { continue }
             signs.append(Sign(title: title, point: tracker.path.position(at: turn.meters).coordinate))
             if signs.count == 6 { break }

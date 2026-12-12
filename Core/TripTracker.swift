@@ -52,6 +52,14 @@ struct TripTracker {
     }
 
     var nextStop: Stop? { route.stops.dropFirst(visits).first }
+    var segmentLaneCount: Int? {
+        guard phase == .onRoute, let match = matched, match.offset <= 8,
+              abs(match.meters - progress) <= 5 else { return nil }
+        return route.laneInventory?.bands.first {
+            $0.start <= match.meters && match.meters <= $0.end
+        }?.count
+    }
+
     var remainingMeters: Double { max(0, path.length - progress) }
     var activeSection: InstructionSection? { route.sections.first { $0.start <= progress && progress <= $0.end } }
     var nextManeuver: Maneuver? {

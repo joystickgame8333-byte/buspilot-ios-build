@@ -296,8 +296,20 @@ enum OfficialRoadMatch {
         var result = reference
         var chain: [Edge] = []
         func apply() {
-            guard chain.count >= 2, let first = chain.first, let last = chain.last,
+            guard let first = chain.first, let last = chain.last,
                   first.low > 2, last.high < reference.length-2 else { return }
+            // A lone long curve is usable only when both joins and the full interior agree.
+            if chain.count == 1 {
+                guard first.high - first.low >= 50, first.points.count >= 3,
+                      let a = first.points.first, let b = first.points.last,
+                      a.distance(to: reference.position(at: first.low)) < 3,
+                      b.distance(to: reference.position(at: first.high)) < 3 else { return }
+                let road = RoutePath(first.points)
+                for m in stride(from: 0.0, through: road.length, by: 4.0) {
+                    let predicted = first.low + (first.high - first.low) * m / road.length
+                    guard road.position(at: m).distance(to: reference.position(at: predicted)) < 6 else { return }
+                }
+            }
             let points = first.points + chain.dropFirst().flatMap { Array($0.points.dropFirst()) }
             let band = max(0,first.low-10)...min(reference.length,last.high+10)
             if let path = result.aligned(to: RoutePath(points), within: band) { result = path }

@@ -323,7 +323,7 @@ struct DriverScreen: View {
             VStack(alignment: .leading, spacing: 13) {
                 RouteSummary(route: route)
                 if !route.allowsLiveNavigation {
-                    Label("קו מקווקו מציין קטע ללא הנחיות מאומתות", systemImage: "line.diagonal")
+                    Label("הקו הסגול מציג את המסלול · ההנחיות חלקיות", systemImage: "line.diagonal")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }

@@ -68,10 +68,10 @@ enum WZDFRoadLayers {
                         NSPredicate(format: "kind IN %@", Array(roadClass.kinds)), NSPredicate(format: "level == %d", level)])
                     let color = palette(roadClass.paletteKey, night: night, day: roadClass.day, dark: roadClass.dark)
                     let fill = level < 0 ? color.withAlphaComponent(0.68) : color
-                    let stroke = casing ? shade(color, factor: night ? 0.74 : 0.86) : fill
+                    let stroke = casing ? shade(color, factor: night ? 0.63 : 0.79) : fill
                     let widths = roadClass.widths.mapValues { width in
                         let widened = width + min(2.4, max(0, width - 1) * 0.33)
-                        return casing ? widened + 1.25 : widened
+                        return casing ? widened + min(2.2, 0.9 + width * 0.15) : widened
                     }
                     let group = roadClass.overviewGroup
                     let coarse = coverage["2-\(level)-\(group)"]?.minimum
@@ -243,7 +243,7 @@ enum WZDFRoadLayers {
             let label = number ?? name
             let key = (number == nil ? "street:" : "number:") + label
                 .replacingOccurrences(of: "׳", with: "'").replacingOccurrences(of: "״", with: "\"")
-            let spacing = number == nil ? 2_600.0 : 2_200.0
+            let spacing = number == nil ? 3_150.0 : 3_800.0
             guard !(placements[key] ?? []).contains(where: {
                 hypot(Double($0.latMicro - point.latMicro), Double($0.lonMicro - point.lonMicro) * 0.85) < spacing
             }) else { continue }

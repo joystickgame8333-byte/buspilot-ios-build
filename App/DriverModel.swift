@@ -68,6 +68,9 @@ final class DriverModel {
 
     init() {
         let files = Bundle.main.urls(forResourcesWithExtension: "json", subdirectory: nil) ?? []
+        let inventory = Bundle.main.url(forResource: "BusPilotLaneCounts", withExtension: "json")
+            .flatMap { try? Data(contentsOf: $0) }
+            .flatMap { try? JSONDecoder().decode([String: LaneInventory].self, from: $0) } ?? [:]
         let supplemental = Bundle.main.url(forResource: "BusPilotLocalGuidance", withExtension: "json")
             .flatMap { try? Data(contentsOf: $0) }
             .flatMap { try? JSONDecoder().decode([String: [InstructionSection]].self, from: $0) } ?? [:]
@@ -75,6 +78,7 @@ final class DriverModel {
             do {
                 var route = try JSONDecoder().decode(BusRoute.self, from: Data(contentsOf: url))
                 try route.validate()
+                if let lanes = inventory[route.id], lanes.matches(route) { route.laneInventory = lanes }
                 if let additional = supplemental[route.id] {
                     var combined = route
                     combined.sections = (route.sections + additional).sorted { $0.start < $1.start }
@@ -164,7 +168,7 @@ final class DriverModel {
     var secondInstruction: Maneuver? {
         guard recovery == nil, let first = nextInstruction, let tracker,
               first.meters - tracker.progress <= 120 else { return nil }
-        return tracker.route.sections.lazy.flatMap(\.maneuvers)
+        return tracker.activeSection?.maneuvers
             .first { $0.meters > first.meters && $0.meters - first.meters <= 110 }
     }
 
@@ -182,6 +186,11 @@ final class DriverModel {
         guard let maneuver = nextInstruction, let distance = instructionDistance, distance <= 350 else { return nil }
         return (recovery?.path ?? tracker?.path)?.position(at: maneuver.meters)
     }
+    var currentLaneCount: Int? {
+        guard mode == .simulation, recovery == nil, laneGuide == nil else { return nil }
+        return tracker?.segmentLaneCount
+    }
+
     var laneGuide: LaneGuide? {
         guard let maneuver = nextInstruction, let guide = maneuver.laneGuide, let tracker,
               let match = tracker.matched, match.offset <= 10,

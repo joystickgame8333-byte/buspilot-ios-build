@@ -118,6 +118,25 @@ struct RouteAudit: Codable, Sendable {
     var fieldApproved: Bool? = nil
 }
 
+// Count-only road data. Never synthesize LaneGuide arrows from a lane count.
+struct LaneInventory: Codable, Sendable {
+    struct Band: Codable, Sendable {
+        let start: Double
+        let end: Double
+        let count: Int
+    }
+    let shapeID: String
+    let bands: [Band]
+
+    func matches(_ route: BusRoute) -> Bool {
+        guard shapeID == route.shapeID else { return false }
+        let length = RoutePath(route.geometry).length
+        return bands.allSatisfy { $0.start >= 0 && $0.end <= length && $0.end - $0.start >= 35
+            && (2...12).contains($0.count) }
+            && zip(bands, bands.dropFirst()).allSatisfy { $0.end < $1.start }
+    }
+}
+
 struct BusRoute: Codable, Identifiable, Sendable {
     let id: String
     let number: String
@@ -133,6 +152,7 @@ struct BusRoute: Codable, Identifiable, Sendable {
     let audit: RouteAudit
     var sections: [InstructionSection]
 
+    var laneInventory: LaneInventory? = nil
     var catalogGroup: String? = nil
     var variant: Int? = nil
     var variantCount: Int? = nil

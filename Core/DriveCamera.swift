@@ -46,7 +46,8 @@ struct DriveCamera {
          pitched: Bool, elapsed: Double, previous: Self?, junction: JunctionKind = .street) {
         let speed = min(36, max(0, speed))
         let approach = remaining.map { junction.focus(distance: $0, speed: speed) } ?? 0
-        let lookahead = 22 + speed * 1.65 - approach * 5
+        let normalLookahead = 22 + speed * 1.65
+        let lookahead = normalLookahead + approach * ((junction == .roundabout ? 14.0 : 24.0) - normalLookahead)
         let upcoming = path.map { road -> Double in
             let start = road.position(at: progress)
             let end = road.position(at: min(road.length, progress + lookahead))
@@ -61,14 +62,16 @@ struct DriveCamera {
         let anticipation = junction == .roundabout ? 0.22 : 0.30 + approach * 0.28
         let target = tangent + min(55, max(-55, Self.delta(upcoming, from: tangent))) * anticipation
         let dt = min(0.6, max(0.06, elapsed))
-        let alpha = 1 - exp(-dt / 0.42)
+        let alpha = 1 - exp(-dt / (0.54 - 0.18 * approach))
         let change = previous.map { Self.delta(target, from: $0.heading) * alpha } ?? 0
         heading = ((previous.map { $0.heading + min(72 * dt, max(-72 * dt, change)) } ?? course) + 360)
             .truncatingRemainder(dividingBy: 360)
-        let targetAltitude = 272 + speed * 12 - approach * (84 + speed * 2)
+        let cruise = 272 + speed * 12
+        let close = (junction == .roundabout ? 191.0 : junction == .exit ? 238.0 : 204.0) + speed * 5
+        let targetAltitude = cruise + approach * (close - cruise)
         let zoom = previous.map { 1 - exp(-dt / (targetAltitude > $0.altitude ? 1.25 : 0.56)) } ?? 1
         altitude = previous.map { $0.altitude + (targetAltitude - $0.altitude) * zoom } ?? targetAltitude
-        let targetPitch = 50 + speed * 0.19 - approach * 10
+        let targetPitch = 52 + speed * 0.16 - approach * 12
         let initialPitch = previous?.pitch ?? targetPitch
         pitch = pitched ? (initialPitch > 0 ? initialPitch + (targetPitch - initialPitch) * alpha : targetPitch) : 0
     }
