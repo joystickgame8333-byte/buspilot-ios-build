@@ -57,11 +57,30 @@ for filename in routes {
     var lanes = Set<String>()
     var stopMismatch = 0
     var prev = 0.0
+    var fast = Set<String>()
+    var medium = Set<String>()
+    var maxStep = 0.0
+    var lastFrame = 0.0
+    var fastest = 0.0
+    var passed = Set<String>()
+    let cues = route.sections.flatMap { $0.maneuvers }
+    var permitted = OfficialRoadMatch.verifiedExits(route, map: roadMap!)
+    permitted.formUnion(cues.filter { $0.id.hasPrefix("wzdf-") && $0.roundaboutExit != nil }.map { $0.id })
+    let rings = cues.filter { $0.type == 26 }
+    print("RINGS",route.id,rings.count,rings.filter { permitted.contains($0.id) && $0.roundaboutExit != nil }.count)
     for i in 0...80000 {
         let tick = motion.advance(from: position, path: path, stops: route.stops, maneuver: tracker.nextManeuver)
         position = tick.meters
         let sample = LocationSample(point: path.position(at: position), course: path.bearing(at: position), speed: tick.speed, accuracy: 4, time: Double(i)/4)
         tracker.ingest(sample)
+        if position < 5000 { fastest = max(fastest,tick.speed) }
+        if (i+1)%12 == 0 {
+            maxStep = max(maxStep,position-lastFrame)
+            lastFrame = position
+            if let t = tracker.nextManeuver { fast.insert(t.id) }
+        }
+        if (i+1)%4 == 0, let t = tracker.nextManeuver { medium.insert(t.id) }
+        if let stop = tracker.nextStop, position < stop.meters { passed.insert(stop.code) }
         if let turn = tracker.nextManeuver {
             seen.insert(turn.id)
             if let guide = turn.laneGuide, guide.isVisible(at: tracker.progress, turnMeters: turn.meters, speed: tick.speed, kind: turn.junctionKind ?? .street) {
@@ -72,6 +91,8 @@ for filename in routes {
         prev = position
         if tracker.phase == .arrived || position >= path.length { break }
     }
+    print("CADENCE",route.id,seen.count,medium.count,fast.count,maxStep,fastest*3.6)
+    for t in cues where !seen.contains(t.id) { print("SKIPPED",route.id,t.id,t.meters,t.type) }
     print("REPLAY", route.id, tracker.phase, tracker.visits, route.stops.count, "cues",seen.count, "lanes",lanes.count, "gapM", Int(gaps), "dwellNextFrames",stopMismatch)
     if route.id == "27925-v1" {
         func fix(_ m: Double, _ v: Double, _ time: Double) -> LocationSample {
@@ -87,6 +108,12 @@ for filename in routes {
             field.ingest(fix(m, 10, m/10+1))
         }
         print("FIELD after restore", resumed.phase,resumed.visits,"continuous",field.phase,field.visits)
+        for gap in [30.0,60,90,120,150,180,210,240,290] {
+            var test = field
+            test.loseLocation()
+            for m in stride(from: 135+gap, through: 225+gap, by: 10) { test.ingest(fix(m,10,m/10+1)) }
+            print("GAP",gap,test.phase,test.progress)
+        }
         field.loseLocation()
         for m in stride(from: 425.0, through: 515.0, by: 10) { field.ingest(fix(m, 10, m/10+1)) }
         print("FIELD after GPS gap",field.phase,field.progress)
