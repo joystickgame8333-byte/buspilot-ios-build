@@ -6,9 +6,18 @@ func decode<T: Decodable>(_ filename: String, as type: T.Type) throws -> T {
 }
 let extra = try decode("BusPilotLocalGuidance.json", as: [String:[InstructionSection]].self)
 let routes = try FileManager.default.contentsOfDirectory(atPath: root.path).filter { $0.hasPrefix("Route") }.sorted()
-let roadMap: WZDFRoadMap? = try WZDFRoadMap.read(root.appendingPathComponent("TILES_NT.DB"),
-    corridor: WZDFBounds(west: 34_700_000, south: 31_150_000, east: 35_300_000, north: 31_900_000))
-
+let points = try routes.flatMap { try decode($0, as: BusRoute.self).geometry }
+let x = points.map { Int($0.lon * 1_000_000) }, y = points.map { Int($0.lat * 1_000_000) }
+let bounds = WZDFBounds(west: x.min()! - 18_000, south: y.min()! - 18_000,
+                        east: x.max()! + 18_000, north: y.max()! + 18_000)
+let roadMap: WZDFRoadMap?
+do {
+    roadMap = try WZDFRoadMap.read(root.appendingPathComponent("TILES_NT.DB"), corridor: bounds)
+    print("MAP", roadMap!.roads.count,roadMap!.tileCount)
+} catch {
+    print("MAP FAILURE",error)
+    roadMap = nil
+}
 for filename in routes {
     var route = try decode(filename, as: BusRoute.self)
     route.sections = (route.sections + (extra[route.id] ?? [])).sorted { $0.start < $1.start }
