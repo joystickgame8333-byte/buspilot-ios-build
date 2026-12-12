@@ -312,7 +312,7 @@ enum OfficialRoadMatch {
             }
             let points = first.points + chain.dropFirst().flatMap { Array($0.points.dropFirst()) }
             let band = max(0,first.low-10)...min(reference.length,last.high+10)
-            if let path = result.aligned(to: RoutePath(points), within: band) { result = path }
+            if let path = result.aligned(to: RoutePath(points), within: band, checkJoins: true) { result = path }
         }
         for e in unique {
             if let previous = chain.last,

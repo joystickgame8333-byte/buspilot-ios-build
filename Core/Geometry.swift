@@ -45,7 +45,7 @@ struct RoutePath {
     }
 
     // Preserve official GTFS chainage for stops and maneuvers while drawing original road vertices.
-    func aligned(to road: RoutePath, within band: ClosedRange<Double>) -> RoutePath? {
+    func aligned(to road: RoutePath, within band: ClosedRange<Double>, checkJoins: Bool = false) -> RoutePath? {
         guard road.points.count >= 2, road.length > 15 else { return nil }
         var measures: [Double] = []
         for (i, point) in road.points.enumerated() {
@@ -70,6 +70,27 @@ struct RoutePath {
         }
         let before = distances.prefix { $0 < first - 1 }.count
         let after = distances.firstIndex { $0 > last + 1 } ?? points.count
+        if checkJoins {
+            // Reject a side jump at a splice. Check the actual displayed connector
+            // against the original course, including the first and last short legs.
+            func safeJoin(_ start: Double, _ end: Double, _ a: Point, _ b: Point) -> Bool {
+                let oldA = position(at: start), oldB = position(at: end)
+                let chord = oldA.distance(to: oldB)
+                let replacement = a.distance(to: b)
+                guard chord > 0.1, replacement > 0.1,
+                      replacement <= chord * 1.2 + 0.5,
+                      angularDifference(oldA.bearing(to: oldB), a.bearing(to: b)) <= 24 else { return false }
+                return true
+            }
+            guard before > 0, after < points.count,
+                  safeJoin(distances[before-1], first, points[before-1], road.points[0]),
+                  safeJoin(last, distances[after], road.points[road.points.count-1], points[after]) else { return nil }
+            for i in 1..<measures.count {
+                let span = measures[i] - measures[i-1]
+                let physical = road.points[i-1].distance(to: road.points[i])
+                guard physical <= span * 1.45 + 0.5, span <= physical * 1.45 + 0.5 else { return nil }
+            }
+        }
         return RoutePath(points: Array(points.prefix(before)) + road.points + Array(points.dropFirst(after)),
                          distances: Array(distances.prefix(before)) + measures + Array(distances.dropFirst(after)))
     }

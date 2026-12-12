@@ -5,25 +5,7 @@ struct ManeuverCard: View {
 
     var body: some View {
         VStack(spacing: 5) {
-            if let preview = model.routePreview, let tracker = model.tracker {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Label("בהמשך הקו", systemImage: "map")
-                        Spacer()
-                        Text(metric(preview.meters - tracker.progress)).monospacedDigit()
-                    }
-                    .font(.headline)
-                    Text(preview.compactInstruction)
-                        .font(.title3.bold()).foregroundStyle(.cyan).lineLimit(2)
-                    Text("סימולציה · אין הנחיות מאומתות בקטע הנוכחי")
-                        .font(.caption.weight(.medium))
-                }
-                .foregroundStyle(.white)
-                .padding(14)
-                .background(Palette.ink, in: RoundedRectangle(cornerRadius: 21))
-            } else {
-                maneuver
-            }
+            maneuver
             if let second = model.secondInstruction {
                 Text("ואז · \(second.compactInstruction)")
                     .font(.caption.weight(.semibold)).lineLimit(1)
@@ -44,7 +26,7 @@ struct ManeuverCard: View {
                     .accessibilityHidden(true)
                     Text("\(count) נתיבים").font(.subheadline.bold())
                     Spacer(minLength: 0)
-                    Text("ללא המלצה על נתיב").font(.caption)
+                    Text("מספר נתיבים בלבד · אין המלצה").font(.caption)
                 }
                 .lineLimit(1).minimumScaleFactor(0.8)
                 .padding(.horizontal, 14).padding(.vertical, 9)
@@ -81,10 +63,15 @@ struct ManeuverCard: View {
 
     private var maneuver: some View {
         HStack(alignment: .center, spacing: 13) {
-            Image(systemName: symbol)
+            Group {
+                if let sketch = RoundaboutSketch(model: model) {
+                    sketch.frame(width: 78, height: 78)
+                } else {
+                    Image(systemName: symbol).frame(width: 50, height: 52)
+                }
+            }
                 .font(.system(size: 28, weight: .bold))
                 .foregroundStyle(Color(red: 0.83, green: 0.75, blue: 1))
-                .frame(width: 50, height: 52)
                 .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
                 .environment(\.layoutDirection, .leftToRight)
                 .accessibilityHidden(true)
@@ -356,6 +343,9 @@ struct TripFooter: View {
                                 model.startSimulation(jumpTo: band.start + 2)
                             }
                         }
+                        if let ring = route.sections.flatMap(\.maneuvers).first(where: { $0.circleGeometry != nil }) {
+                            Button("בדיקת כיכר") { model.startSimulation(jumpTo: max(0, ring.meters - 140)) }
+                        }
                         Menu("תחנות") {
                             ForEach(route.stops) { stop in
                                 Button("\(stop.sequence) · \(stop.name)") {
@@ -399,4 +389,66 @@ struct TripFooter: View {
 private func metric(_ meters: Double) -> String {
     if meters < 1000 { return "\(Int(meters.rounded())) מ׳" }
     return "\((meters / 1000).formatted(.number.precision(.fractionLength(1)))) ק״מ"
+}
+
+// Draw only the mapped ring and the selected route, never inferred arms or lane arrows.
+@MainActor
+private struct RoundaboutSketch: View {
+    let circle: [Point]
+    let route: [Point]
+    let heading: Double
+
+    init?(model: DriverModel) {
+        guard model.mode == .simulation, model.recovery == nil, let tracker = model.tracker,
+              let turn = model.nextInstruction, turn.type == 26 || turn.type == 27,
+              let cues = tracker.activeSection?.maneuvers,
+              let i = cues.firstIndex(where: { $0.id == turn.id }) else { return nil }
+        let index = turn.type == 26 ? i : i - 1
+        guard index >= 0, index + 1 < cues.count else { return nil }
+        let entry = cues[index], exit = cues[index+1]
+        guard entry.type == 26, exit.type == 27, exit.meters > entry.meters,
+              let loop = entry.circleGeometry, let arc = entry.roadGeometry,
+              loop.count >= 4, loop.first == loop.last, arc.count >= 2,
+              loop.starts(with: arc), loop.allSatisfy({ $0.valid }),
+              let first = arc.first, let last = arc.last else { return nil }
+        let approach = tracker.path.position(at: max(0,entry.meters - 18))
+        let departure = tracker.path.position(at: min(tracker.path.length,exit.meters + 18))
+        guard approach.distance(to: first) > 6, last.distance(to: departure) > 6 else { return nil }
+        circle = loop
+        route = [approach] + arc + [departure]
+        heading = approach.bearing(to: first)
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            let origin = circle[0]
+            func project(_ p: Point) -> CGPoint {
+                let a = (origin.bearing(to: p) - heading) * Double.pi / 180
+                let d = origin.distance(to: p)
+                return CGPoint(x: d * sin(a), y: -d * cos(a))
+            }
+            let all = (circle + route).map(project)
+            let bounds = all.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+            let scale = (min(size.width,size.height) - 18) / max(1,max(bounds.width,bounds.height))
+            func screen(_ p: Point) -> CGPoint {
+                let q = project(p)
+                return CGPoint(x: size.width/2 + (q.x-bounds.midX)*scale,
+                               y: size.height/2 + (q.y-bounds.midY)*scale)
+            }
+            var loop = Path()
+            loop.addLines(circle.map(screen))
+            context.stroke(loop, with: .color(.white.opacity(0.45)), lineWidth: 3)
+            let points = route.map(screen)
+            var line = Path()
+            line.addLines(points)
+            let tip = points[points.count-1], back = points[points.count-2]
+            let a = atan2(tip.y-back.y,tip.x-back.x)
+            for offset: CGFloat in [-0.62,0.62] {
+                line.move(to: tip)
+                line.addLine(to: CGPoint(x: tip.x-7*cos(a+offset), y: tip.y-7*sin(a+offset)))
+            }
+            context.stroke(line, with: .color(.cyan), style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+        }
+        .accessibilityIdentifier("mapped-roundabout")
+    }
 }

@@ -644,9 +644,9 @@ private final class TurnSigns {
         }
         top = model.laneGuide != nil || model.currentLaneCount != nil || model.secondInstruction != nil ? 250 : 195
         var seen = Set<String>()
-        for turn in tracker.route.sections.lazy.flatMap(\.maneuvers) {
+        for turn in tracker.activeSection?.maneuvers ?? [] {
             let distance = turn.meters - tracker.progress
-            if distance > 2500 { break }
+            if distance > 600 { break }
             guard distance > 0, let title = turn.roadTitle else { continue }
             // Anchor the outgoing road at its exit when a paired roundabout instruction exists.
             if turn.type == 26, tracker.route.sections.lazy.flatMap(\.maneuvers).contains(where: {

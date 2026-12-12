@@ -64,7 +64,7 @@ struct TripTracker {
     var activeSection: InstructionSection? { route.sections.first { $0.start <= progress && progress <= $0.end } }
     var nextManeuver: Maneuver? {
         guard let matched, matched.meters >= progress - 20 else { return nil }
-        return activeSection?.maneuvers.first { $0.meters >= progress - 2 }
+        return activeSection?.maneuvers.first { $0.meters >= progress - 0.05 }
     }
 
     mutating func ingest(_ sample: LocationSample) {

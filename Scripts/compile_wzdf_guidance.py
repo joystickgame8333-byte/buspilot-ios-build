@@ -156,6 +156,28 @@ def short_departure_match(branches, outgoing, ref, at):
     return branch if continuation is not None and branch.path.length < 14 else None
 
 
+def closed_ring(entry, first, outgoing):
+    # A flag alone can also occur on a long two-way through road. Follow a
+    # single directed cycle on one level, never the reverse of the same edge.
+    node, arc, seen, length = entry, first, set(), 0
+    loop = [entry[1]]
+    while arc.road not in seen and len(seen) < 80:
+        seen.add(arc.road)
+        loop.extend(arc.path.points[1:])
+        length += arc.path.length
+        if length > 500 or arc.level != first.level:
+            return False
+        node = arc.end
+        if node == entry:
+            return loop if len(seen) >= 3 else None
+        next_arcs = [a for a in outgoing.get(node, ()) if a.level == first.level
+                     and a.ring and a.road != arc.road]
+        if len(next_arcs) != 1:
+            return False
+        arc = next_arcs[0]
+    return False
+
+
 def ring_exit(entry, initial, outgoing, ref, start, level):
     visited = {entry}
     arc, travelled, exits = initial, 0.0, 0
@@ -293,6 +315,7 @@ def for_route(route, incoming, outgoing):
     ref = PathLine([(p["lat"],p["lon"]) for p in route["geometry"]])
     result = []
     connector_cues = []
+    circles = {}
     for node,at,offset in route_candidates(ref,outgoing):
         if offset > 9:
             corner = broad_corner(ref, node, at, incoming[node], outgoing[node])
@@ -308,7 +331,8 @@ def for_route(route, incoming, outgoing):
             continue
         if any(a.ring for a in branches):
             rings = [a for a in branches if a.ring]
-            if len(rings)!=1:
+            circle = closed_ring(node, rings[0], outgoing) if len(rings)==1 else None
+            if not circle:
                 continue
             chosen = ring_exit(node,rings[0],outgoing,ref,at,approach.level)
             if chosen:
@@ -320,10 +344,9 @@ def for_route(route, incoming, outgoing):
                     if abs(delta(before, after)) < 12:
                         # A short straight connector with a ring flag is insufficient evidence of a roundabout.
                         continue
+                circles[at] = circle
                 result.append((at,26,depart.name,number,offset,ring))
                 result.append((end,27,depart.name,None,offset,[]))
-            elif side_match(branches,ref,at,False,False) in rings:
-                result.append((at,26,"",None,offset,[]))
             continue
         if len(branches)<2:
             continue
@@ -394,6 +417,7 @@ def for_route(route, incoming, outgoing):
         instruction = words[kind] + (" אל " + name if name and kind != 26 else "")
         current[-1]["maneuvers"].append(dict(id=f"wzdf-{i}",meters=round(at,3),type=kind,
             instruction=instruction,turnSpeech=instruction,roundaboutExit=number,streetName=name or None,
+            circleGeometry=[object_point(p) for p in circles[at]] if kind == 26 else None,
             roadGeometry=[object_point(point) for point in vertices] or None))
     return current
 

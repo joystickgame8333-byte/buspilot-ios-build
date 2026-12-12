@@ -25,6 +25,7 @@ struct Maneuver: Codable, Identifiable, Sendable {
     var laneGuide: LaneGuide? = nil
     var streetName: String? = nil
     var roadGeometry: [Point]? = nil
+    var circleGeometry: [Point]? = nil
 
     var displayInstruction: String { hebrewOnly(instruction) }
     var compactInstruction: String {
