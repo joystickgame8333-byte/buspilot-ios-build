@@ -268,7 +268,8 @@ enum OfficialRoadMatch {
             let span = high - low
             guard span > 3, abs(directed.length-span) < max(4, span*0.07) else { continue }
             // A candidate must follow the official shape through its interior, in the same direction.
-            let samples = stride(from: 0.15, through: 0.9, by: 0.15)
+            let intervals = max(7, Int(ceil(directed.length / 8)))
+            let samples = (1..<intervals).map { Double($0) / Double(intervals) }
             guard samples.allSatisfy({ fraction in
                 let predicted = low + span * fraction
                 let roadDistance = directed.length * fraction
@@ -303,7 +304,9 @@ enum OfficialRoadMatch {
         }
         for e in unique {
             if let previous = chain.last,
-               previous.end != e.start || previous.level != e.level || previous.points.last != e.points.first {
+               (previous.end != e.start && previous.end.tile == e.start.tile)
+                || abs(previous.high - e.low) > 0.5 || previous.level != e.level
+                || previous.points.last != e.points.first {
                 apply()
                 chain.removeAll(keepingCapacity: true)
             }

@@ -52,15 +52,22 @@ struct DriveCamera {
             let end = road.position(at: min(road.length, progress + lookahead))
             return start.distance(to: end) > 4 ? start.bearing(to: end) : course
         } ?? course
-        let bend = Self.delta(upcoming, from: course)
-        let target = course + min(64, max(-64, bend)) * (0.32 + approach * 0.38)
+        let local = path.map { road -> Double in
+            let a = road.position(at: max(0, progress - 5))
+            let b = road.position(at: min(road.length, progress + 7))
+            return a.distance(to: b) > 4 ? a.bearing(to: b) : course
+        } ?? course
+        let tangent = course + min(20, max(-20, Self.delta(local, from: course)))
+        let anticipation = junction == .roundabout ? 0.22 : 0.30 + approach * 0.28
+        let target = tangent + min(55, max(-55, Self.delta(upcoming, from: tangent))) * anticipation
         let dt = min(0.6, max(0.06, elapsed))
         let alpha = 1 - exp(-dt / 0.42)
         let change = previous.map { Self.delta(target, from: $0.heading) * alpha } ?? 0
         heading = ((previous.map { $0.heading + min(72 * dt, max(-72 * dt, change)) } ?? course) + 360)
             .truncatingRemainder(dividingBy: 360)
         let targetAltitude = 272 + speed * 12 - approach * (84 + speed * 2)
-        altitude = previous.map { $0.altitude + (targetAltitude - $0.altitude) * alpha } ?? targetAltitude
+        let zoom = previous.map { 1 - exp(-dt / (targetAltitude > $0.altitude ? 1.25 : 0.56)) } ?? 1
+        altitude = previous.map { $0.altitude + (targetAltitude - $0.altitude) * zoom } ?? targetAltitude
         let targetPitch = 50 + speed * 0.19 - approach * 10
         let initialPitch = previous?.pitch ?? targetPitch
         pitch = pitched ? (initialPitch > 0 ? initialPitch + (targetPitch - initialPitch) * alpha : targetPitch) : 0

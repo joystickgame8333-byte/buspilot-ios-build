@@ -87,6 +87,10 @@ struct ManeuverCard: View {
                     Text(turn.compactInstruction.components(separatedBy: " אל ").first ?? headline)
                         .font(.subheadline.weight(.medium)).lineLimit(1)
                 }
+                if let turn = model.nextInstruction, turn.type == 26,
+                   turn.roundaboutExit == nil || !model.verifiedExitIDs.contains(turn.id) {
+                    Text("מספר היציאה לא אומת").font(.caption.weight(.medium))
+                }
                 if let turn = model.nextInstruction, model.verifiedExitIDs.contains(turn.id), let exit = turn.roundaboutExit {
                     Text("יציאה \(exit)")
                         .font(.subheadline.weight(.black))
@@ -257,7 +261,7 @@ struct TripFooter: View {
             if let tracker = model.tracker, tracker.phase != .arrived {
                 HStack(spacing: 6) {
                     if let stop = tracker.nextStop, stop.meters - tracker.progress < 50 {
-                        Label("מתקרבים לתחנה", systemImage: "bell.badge")
+                        Label(abs(stop.meters - tracker.progress) <= 1 && (model.sample?.speed ?? 1) < 0.5 ? "בתחנה" : "מתקרבים לתחנה", systemImage: "bell.badge")
                             .foregroundStyle(Palette.teal)
                             .accessibilityIdentifier("station-approach")
                     }

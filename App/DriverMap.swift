@@ -266,10 +266,8 @@ struct DriverMap: UIViewRepresentable {
                 } else if let route = model.displayedRoute {
                     let path = model.tracker?.path ?? RoutePath(route.geometry)
                     let bands = route.sections.map { $0.start...$0.end }
-                    destinationSource.shape = route.isGeometryOnly ? line(path.points)
-                        : traces(path, within: bands, upTo: path.length)
-                    gapSource?.shape = route.isGeometryOnly ? nil
-                        : traces(path, within: route.unverifiedIntervals(length: path.length), upTo: path.length)
+                    destinationSource.shape = traces(path, within: bands, upTo: path.length)
+                    gapSource?.shape = traces(path, within: route.unverifiedIntervals(length: path.length), upTo: path.length)
                 } else {
                     destinationSource.shape = nil
                     gapSource?.shape = nil
@@ -451,7 +449,7 @@ struct DriverMap: UIViewRepresentable {
             }
             let first = cameraRequest != model.cameraRequest
             guard first || pitchChanged || lastTime != fix.time else { return }
-            let dt = model.fixedReplay != nil ? 0.35 : min(0.45, max(0.16, fix.time - (lastTime ?? fix.time)))
+            let dt = model.fixedReplay != nil ? 0.35 : model.mode == .simulation ? 0.25 : min(0.45, max(0.16, fix.time - (lastTime ?? fix.time)))
             lastTime = fix.time
             cameraRequest = model.cameraRequest
             smoothedHeading = model.heading

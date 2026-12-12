@@ -23,6 +23,9 @@ struct TripTracker {
     private var misses = 0
     private var recoveringMatches = 0
     private var sawStop = false
+    private var lastGoodTime: Double?
+    private var candidate: (meters: Double, time: Double)?
+    private var searching = false
     private let confirmStopDeparture: Bool
     private(set) var stopArrivalCode: String?
     private var lastAccepted: RouteProjection?
@@ -38,6 +41,12 @@ struct TripTracker {
         guard checkpoint.matches(route) else { return }
         progress = checkpoint.progress
         visits = checkpoint.visits
+        if confirmStopDeparture, checkpoint.kind == .observation,
+           let stop = nextStop, checkpoint.arrivalCode == stop.code,
+           abs(stop.meters - progress) <= 27 {
+            sawStop = true
+            stopArrivalCode = stop.code
+        }
         lastAccepted = RouteProjection(point: path.position(at: progress), meters: progress,
                                        offset: 0, bearing: path.bearing(at: progress))
     }
@@ -57,6 +66,8 @@ struct TripTracker {
         guard sample.point.valid, (0...45).contains(sample.accuracy),
               sample.speed.isFinite, sample.course?.isFinite != false else {
             matched = nil
+            candidate = nil
+            searching = confirmStopDeparture
             phase = .inaccurate
             return
         }
@@ -68,6 +79,39 @@ struct TripTracker {
         let backtrack = phase == .offRoute || phase == .missedStop || phase == .inaccurate ? 125.0 : 45.0
         let lower = lastAccepted == nil ? 0 : max(0, lastAlong - backtrack)
         let upper = lastAccepted == nil ? 48 : progress + forward
+        // Only passive observation can recover across an outage. Never skip a required stop.
+        if confirmStopDeparture, let time = lastGoodTime, sample.time - time >= 8 { searching = true }
+        if searching, let time = lastGoodTime, let stop = nextStop,
+           sample.accuracy <= 12, speed >= 2.5, !missedCheckpoint {
+            let radius = min(650, max(80, (sample.time - time) * max(12, speed * 1.6)))
+            let limit = min(progress + radius, stop.meters + 8)
+            if let hit = path.project(sample.point, from: progress, to: limit, course: direction),
+               hit.meters > progress + forward, hit.offset <= 10,
+               direction.map({ angularDifference($0, hit.bearing) <= 32 }) ?? true {
+                let rivals = [path.project(sample.point, from: lower, to: hit.meters - 30),
+                              path.project(sample.point, from: hit.meters + 30, to: limit)]
+                let previous = candidate
+                candidate = nil
+                matched = nil
+                phase = .inaccurate
+                guard !rivals.contains(where: { ($0?.offset ?? .infinity) <= hit.offset + 7 }) else { return }
+                candidate = (hit.meters, sample.time)
+                guard let previous, (0.2...4).contains(sample.time - previous.time),
+                      hit.meters > previous.meters,
+                      abs(hit.meters - previous.meters - speed * (sample.time - previous.time)) < 12 else { return }
+                progress = hit.meters
+                lastAccepted = hit
+                matched = hit
+                lastGoodTime = sample.time
+                candidate = nil
+                searching = false
+                misses = 0
+                recoveringMatches = 0
+                phase = .onRoute
+                return
+            }
+        }
+        candidate = nil
         let threshold = min(34, max(17, sample.accuracy * 1.25))
         guard let projection = path.project(sample.point, from: lower, to: upper,
                                             course: direction, expected: lastAccepted == nil ? 0 : expected),
@@ -94,6 +138,8 @@ struct TripTracker {
         misses = 0
         recoveringMatches = 0
         missedCheckpoint = false
+        lastGoodTime = sample.time
+        searching = false
         lastAccepted = projection
         matched = projection
         phase = .onRoute
@@ -109,6 +155,8 @@ struct TripTracker {
         guard phase != .arrived else { return }
         matched = nil
         recoveringMatches = 0
+        searching = confirmStopDeparture
+        candidate = nil
         phase = .inaccurate
     }
 
@@ -133,7 +181,9 @@ struct TripTracker {
             }
             return
         }
-        if sawStop && (along >= -7 || (stop.sequence == route.stops.count && projection.meters >= path.length - 12)) {
+        let terminal = stop.sequence == route.stops.count && projection.meters >= path.length - 12
+        let movingStart = stop.sequence == 1 && sample.speed > 2 && along >= -7
+        if sawStop && (along >= 0.5 || movingStart || terminal) {
             visits += 1
             sawStop = false
             stopArrivalCode = nil
@@ -201,8 +251,12 @@ struct SimulationMotion {
         }
         let ahead = min(path.length, meters + 45)
         let bend = angularDifference(path.bearing(at: meters), path.bearing(at: ahead))
-        var target = bend > 24 ? 10.0 : 23.0
-        if let maneuver, (0...105).contains(maneuver.meters - meters) {
+        // Simulation profile only, never a posted speed limit.
+        let spacing = stops.indices.contains(stopIndex) && stopIndex > 0
+            ? stops[stopIndex].meters - stops[stopIndex - 1].meters : 0
+        let urban = spacing < 1500 || (stopIndex < 3 && spacing < 2500)
+        var target = min(urban ? 13.5 : 23.0, max(7.5, 23 - bend * 0.48))
+        if let maneuver, maneuver.type != 8, (0...105).contains(maneuver.meters - meters) {
             let approach = max(0, maneuver.meters - meters)
             let cornerSpeed = maneuver.junctionKind == .exit ? 13.0 : 6.5
             target = min(target, sqrt(cornerSpeed * cornerSpeed + 2.2 * approach))

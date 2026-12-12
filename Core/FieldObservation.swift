@@ -8,6 +8,7 @@ struct TripCheckpoint: Codable {
     let stopAnchors: [Double]
     let progress: Double
     let visits: Int
+    let arrivalCode: String?
     let logID: UUID?
 
     init(kind: Kind, tracker: TripTracker, logID: UUID? = nil) {
@@ -17,6 +18,7 @@ struct TripCheckpoint: Codable {
         stopAnchors = tracker.route.stops.map(\.meters)
         progress = tracker.progress
         visits = tracker.visits
+        arrivalCode = tracker.stopArrivalCode
         self.logID = logID
     }
 

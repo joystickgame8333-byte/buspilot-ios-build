@@ -157,7 +157,7 @@ final class DriverModel {
         guard mode == .simulation, recovery == nil, let tracker, tracker.phase == .onRoute,
               tracker.matched != nil, nextInstruction == nil else { return nil }
         return tracker.route.sections.lazy.flatMap(\.maneuvers).first {
-            $0.meters > tracker.progress && $0.junctionKind != nil && $0.type != 27
+            $0.meters > tracker.progress && $0.meters - tracker.progress <= 850 && $0.junctionKind != nil && $0.type != 27
         }
     }
 
@@ -202,7 +202,7 @@ final class DriverModel {
         }
         guard let tracker, tracker.phase == .onRoute, tracker.matched != nil,
               let section = tracker.activeSection else { return nil }
-        let cues = section.maneuvers.compactMap { turn in
+        let cues = section.maneuvers.filter { $0.type != 8 }.compactMap { turn in
             turn.junctionKind.map { JunctionCue(meters: turn.meters, kind: $0) }
         }
         return JunctionCue.strongest(cues, progress: tracker.progress, speed: sample.speed)
@@ -344,7 +344,7 @@ final class DriverModel {
         } else if demo == .laneApproach, let approach = firstLaneApproach(route) {
             prepareReplay(to: max(0, approach.beginMeters - 18), route: route)
         } else {
-            acceptSimulation(at: 0, elapsed: 1)
+            acceptSimulation(at: 0, elapsed: 1, speed: 0)
         }
         simulationMotion.skipStops(before: simulatorTravel, in: route.stops)
         playback = Task { [weak self] in
@@ -542,6 +542,8 @@ final class DriverModel {
                 if let scenario = armedScenario, simulatorTravel >= scenario.trigger { beginRecoveryReplay(scenario) }
             }
             if tracker?.phase == .arrived { break }
+            // Yield a screen update at short turns even during accelerated playback.
+            if let next = tracker?.nextManeuver, next.meters - simulatorTravel < 18 { break }
         }
     }
 

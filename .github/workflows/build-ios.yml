@@ -2,7 +2,7 @@ name: Build and test BusPilot for iPhone
 
 on:
   push:
-    branches: [main, hebrew-navigation, component-lab, map-lab-04, map-05, fixed-route-06]
+    branches: [pilot/250-072, main, hebrew-navigation, component-lab, map-lab-04, map-05, fixed-route-06]
   workflow_dispatch:
 
 permissions:
@@ -177,6 +177,10 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Verify tracker on six scheduled lines
+        run: |
+          xcrun swiftc -O Core/*.swift Tests/main.swift -o "$RUNNER_TEMP/route-tests"
+          "$RUNNER_TEMP/route-tests" Data/Route381.json Data/Route381Return.json Data/SimulationRecovery381.json Data/RouteElectra-*.json
       - name: Build and package an unsigned device IPA
         if: ${{ !cancelled() }}
         run: |
@@ -221,3 +225,4 @@ jobs:
           path: BusPilot.xcodeproj
           if-no-files-found: error
           retention-days: 14
+

@@ -47,6 +47,7 @@ struct Maneuver: Codable, Identifiable, Sendable {
 
     var junctionKind: JunctionKind? {
         switch type {
+        case 8 where id.hasPrefix("wzdf-"): .street
         case 9...16, 22...24, 37, 38: .street
         case 17...21, 25: .exit
         case 26, 27: .roundabout
@@ -176,10 +177,10 @@ struct BusRoute: Codable, Identifiable, Sendable {
         var ends = 0.0
         var missing = [ClosedRange<Double>]()
         for section in sections {
-            if section.start - ends > 8 { missing.append(ends...section.start) }
+            if section.start - ends > 0.01 { missing.append(ends...section.start) }
             ends = section.end
         }
-        if length - ends > 8 { missing.append(ends...length) }
+        if length - ends > 0.01 { missing.append(ends...length) }
         return missing
     }
 
