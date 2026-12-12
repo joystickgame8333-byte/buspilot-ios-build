@@ -6,14 +6,6 @@ struct ManeuverCard: View {
     var body: some View {
         VStack(spacing: 5) {
             maneuver
-            if let name = model.nextInstruction?.streetName, !name.isEmpty {
-                Text(name)
-                    .font(.subheadline.weight(.semibold)).lineLimit(1)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14).padding(.vertical, 5)
-                    .background(Color(red: 0.30, green: 0.17, blue: 0.51), in: Capsule())
-                    .accessibilityIdentifier("upcoming-street")
-            }
             if let second = model.secondInstruction {
                 Text("ואז · \(second.compactInstruction)")
                     .font(.caption.weight(.semibold)).lineLimit(1)
@@ -55,10 +47,17 @@ struct ManeuverCard: View {
                     Text(distance < 5 ? "כעת" : metric(distance)).font(.system(.title2, design: .rounded, weight: .black))
                         .monospacedDigit()
                 }
-                Text(headline)
-                    .font(.system(model.nextInstruction == nil ? .headline : .subheadline, weight: .bold))
+                Text(model.nextInstruction?.roadTitle ?? headline)
+                    .font(.system(model.nextInstruction?.roadTitle == nil ? .headline : .title2, weight: .bold))
+                    .foregroundStyle(model.nextInstruction?.roadTitle == nil ? Color.white : Color.cyan)
+                    .minimumScaleFactor(0.78)
+                    .accessibilityLabel(headline)
                     .lineLimit(2)
                     .accessibilityIdentifier("maneuver-text")
+                if let turn = model.nextInstruction, turn.roadTitle != nil {
+                    Text(turn.compactInstruction.components(separatedBy: " אל ").first ?? headline)
+                        .font(.subheadline.weight(.medium)).lineLimit(1)
+                }
                 if let turn = model.nextInstruction, model.verifiedExitIDs.contains(turn.id), let exit = turn.roundaboutExit {
                     Text("יציאה \(exit)")
                         .font(.subheadline.weight(.black))
@@ -112,7 +111,7 @@ struct ManeuverCard: View {
         case 14, 15, 16, 19, 21, 24: return "arrow.turn.up.left"
         case 12: return "arrow.uturn.right"
         case 13: return "arrow.uturn.left"
-        case 26, 27: return "arrow.trianglehead.clockwise.rotate.90"
+        case 26, 27: return "arrow.counterclockwise.circle"
         default: return "arrow.up"
         }
     }

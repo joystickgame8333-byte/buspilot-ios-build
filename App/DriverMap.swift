@@ -37,6 +37,7 @@ struct DriverMap: UIViewRepresentable {
     final class Coordinator: NSObject, @preconcurrency MLNMapViewDelegate {
         let model: DriverModel
         var selectStop: (Stop) -> Void
+        private let roadSigns = TurnSigns()
         private var stops = [StopPin]()
         private var visibleStops = [StopPin]()
         private let bus = BusPin()
@@ -135,6 +136,7 @@ struct DriverMap: UIViewRepresentable {
             updateBus(map)
             updateCamera(map)
             updateStopVisibility(map)
+            roadSigns.refresh(on: map, model: model)
         }
 
         func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
@@ -177,12 +179,14 @@ struct DriverMap: UIViewRepresentable {
 
         func mapViewRegionIsChanging(_ mapView: MLNMapView) {
             rotateBus(mapView)
+            roadSigns.layout(on: mapView)
             numberLabels?.update(on: mapView)
         }
 
         func mapView(_ mapView: MLNMapView, regionDidChangeAnimated animated: Bool) {
             numberLabels?.update(on: mapView, force: true)
             updateStopVisibility(mapView)
+            roadSigns.layout(on: mapView)
             updateViewport(mapView)
         }
 
@@ -349,7 +353,13 @@ struct DriverMap: UIViewRepresentable {
 
         private func updateStopVisibility(_ map: MLNMapView) {
             let pins: [StopPin]
-            if map.zoomLevel >= 13.2 {
+            if model.isTracking, let tracker = model.tracker {
+                let next = tracker.nextStop?.sequence
+                pins = stops.filter { pin in
+                    pin.stop.sequence >= (next ?? Int.max) && pin.stop.meters <= tracker.progress + 1200
+                        && pin.stop.point.distance(to: model.displayedPosition ?? pin.stop.point) > 26
+                }
+            } else if map.zoomLevel >= 13.2 {
                 pins = stops
             } else {
                 let next = model.tracker?.nextStop?.id
@@ -489,13 +499,13 @@ struct DriverMap: UIViewRepresentable {
                 $0.identifier.hasPrefix("highway-name") || $0.identifier.hasPrefix("highway_name")
                     || $0.identifier.hasPrefix("wzdf-label-")
             }
-            for (id, source, color, width) in [("pilot-casing", itinerary, border, 11.0),
-                                               ("pilot-line", itinerary, active, 7.5),
+            for (id, source, color, width) in [("pilot-casing", itinerary, border, 12.0),
+                                               ("pilot-line", itinerary, active, 9.0),
                                                ("pilot-done", traveled, traveledColor, 7.0),
                                                ("pilot-gaps", unverified, UIColor.systemPink, 5.0),
                                                ("pilot-alternate", rejoin, UIColor.systemOrange, 6.0),
                                                ("pilot-junction-outline", junction, border, 13.0),
-                                               ("pilot-junction-branch", junction, active, 9.0)] {
+                                               ("pilot-junction-branch", junction, active, 10.5)] {
                 let layer = MLNLineStyleLayer(identifier: id, source: source)
                 layer.lineJoin = NSExpression(forConstantValue: "round")
                 layer.lineCap = NSExpression(forConstantValue: "round")
@@ -621,5 +631,110 @@ private final class ArrowView: UIView {
         edge.close()
         UIColor(red: 0.78, green: 0.66, blue: 1.0, alpha: 1).setFill()
         edge.fill()
+    }
+}
+
+@MainActor
+private final class TurnSigns {
+    private struct Sign {
+        let title: String
+        let point: CLLocationCoordinate2D
+    }
+
+    private var signs = [Sign]()
+    private var views = [TurnSignView]()
+    private var busPoint: CLLocationCoordinate2D?
+    private var top: CGFloat = 0
+
+    func refresh(on map: MLNMapView, model: DriverModel) {
+        signs.removeAll(keepingCapacity: true)
+        busPoint = model.displayedPosition?.coordinate
+        guard model.mode == .simulation, let tracker = model.tracker, tracker.phase == .onRoute,
+              tracker.matched != nil, model.recovery == nil else {
+            layout(on: map)
+            return
+        }
+        top = model.laneGuide != nil || model.secondInstruction != nil ? 250 : 195
+        var seen = Set<String>()
+        for turn in tracker.route.sections.lazy.flatMap(\.maneuvers) {
+            let distance = turn.meters - tracker.progress
+            if distance > 2500 { break }
+            guard distance > 0, let title = turn.roadTitle else { continue }
+            // Anchor the outgoing road at its exit when a paired roundabout instruction exists.
+            if turn.type == 26, turn.roundaboutExit != nil { continue }
+            guard seen.insert(title).inserted else { continue }
+            signs.append(Sign(title: title, point: tracker.path.position(at: turn.meters).coordinate))
+            if signs.count == 6 { break }
+        }
+        layout(on: map)
+    }
+
+    func layout(on map: MLNMapView) {
+        var occupied = [CGRect]()
+        if let busPoint, !signs.isEmpty {
+            let point = map.convert(busPoint, toPointTo: map)
+            occupied.append(CGRect(x: point.x - 29, y: point.y - 29, width: 58, height: 58))
+        }
+        let area = map.bounds.inset(by: UIEdgeInsets(top: top, left: 8, bottom: 155, right: 8))
+        var count = 0
+        for sign in signs where count < 3 {
+            let anchor = map.convert(sign.point, toPointTo: map)
+            guard area.contains(anchor) else { continue }
+            if count == views.count {
+                let view = TurnSignView()
+                views.append(view)
+                map.addSubview(view)
+            }
+            let view = views[count]
+            view.text = sign.title
+            let width = min(185, ceil(view.intrinsicContentSize.width) + 18)
+            let centered = max(area.minX, min(anchor.x - width / 2, area.maxX - width))
+            let positions = [centered, anchor.x + 32, anchor.x - width - 32]
+            guard let frame = positions.map({ CGRect(x: $0, y: anchor.y - 42, width: width, height: 33) })
+                .first(where: { box in area.contains(box) && !occupied.contains(where: { $0.intersects(box) }) })
+            else { continue }
+            view.frame = frame
+            view.pointTo(anchor.x - frame.minX)
+            view.isHidden = false
+            occupied.append(frame.insetBy(dx: -6, dy: -11))
+            count += 1
+        }
+        for view in views.dropFirst(count) { view.isHidden = true }
+    }
+}
+
+private final class TurnSignView: UILabel {
+    private let pointer = CAShapeLayer()
+
+    init() {
+        super.init(frame: .zero)
+        font = .systemFont(ofSize: 15, weight: .bold)
+        textAlignment = .center
+        textColor = .white
+        backgroundColor = UIColor(red: 0.30, green: 0.10, blue: 0.59, alpha: 1)
+        layer.cornerRadius = 9
+        layer.backgroundColor = backgroundColor?.cgColor
+        pointer.fillColor = backgroundColor?.cgColor
+        layer.addSublayer(pointer)
+        layer.shadowOpacity = 0.28
+        layer.shadowOffset = CGSize(width: 0, height: 2)
+        layer.shadowRadius = 3
+        clipsToBounds = false
+        isUserInteractionEnabled = false
+        adjustsFontSizeToFitWidth = true
+        minimumScaleFactor = 0.8
+        accessibilityIdentifier = "route-road-sign"
+    }
+
+    required init?(coder: NSCoder) { fatalError("Programmatic road sign") }
+
+    func pointTo(_ x: CGFloat) {
+        let center = max(13, min(bounds.width - 13, x))
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: center - 7, y: bounds.height - 1))
+        path.addLine(to: CGPoint(x: x, y: bounds.height + 9))
+        path.addLine(to: CGPoint(x: center + 7, y: bounds.height - 1))
+        path.close()
+        pointer.path = path.cgPath
     }
 }

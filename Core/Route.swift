@@ -33,6 +33,17 @@ struct Maneuver: Codable, Identifiable, Sendable {
         if let stop = text.firstIndex(of: ".") { return String(text[..<stop]) }
         return text
     }
+    var roadTitle: String? {
+        guard junctionKind != nil else { return nil }
+        let destination = displayInstruction.components(separatedBy: " אל ").dropFirst().first
+        guard let value = streetName ?? destination else { return nil }
+        let name = value.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        guard !name.isEmpty, name.unicodeScalars.allSatisfy({
+            !CharacterSet.letters.contains($0) || (0x0590...0x05FF).contains($0.value)
+        }) else { return nil }
+        return name.allSatisfy(\.isNumber) ? "כביש " + name : name
+    }
+
     var junctionKind: JunctionKind? {
         switch type {
         case 9...16, 22...24, 37, 38: .street

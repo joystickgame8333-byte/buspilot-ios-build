@@ -13,8 +13,8 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.6.9"
-    CURRENT_PROJECT_VERSION: "17"
+    MARKETING_VERSION: "0.7.0"
+    CURRENT_PROJECT_VERSION: "18"
 targets:
   BusPilot:
     type: application

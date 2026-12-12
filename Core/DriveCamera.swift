@@ -6,9 +6,9 @@ enum JunctionKind {
     func approachDistance(at speed: Double) -> Double {
         let velocity = min(36, max(0, speed))
         switch self {
-        case .street: return 65 + velocity * 5
-        case .exit: return 120 + velocity * 7
-        case .roundabout: return 105 + velocity * 6
+        case .street: return 110 + velocity * 7
+        case .exit: return 150 + velocity * 8
+        case .roundabout: return 130 + velocity * 7
         }
     }
 
@@ -46,22 +46,22 @@ struct DriveCamera {
          pitched: Bool, elapsed: Double, previous: Self?, junction: JunctionKind = .street) {
         let speed = min(36, max(0, speed))
         let approach = remaining.map { junction.focus(distance: $0, speed: speed) } ?? 0
-        let lookahead = 15 + speed * 1.55 - approach * 8
+        let lookahead = 22 + speed * 1.65 - approach * 5
         let upcoming = path.map { road -> Double in
             let start = road.position(at: progress)
             let end = road.position(at: min(road.length, progress + lookahead))
             return start.distance(to: end) > 4 ? start.bearing(to: end) : course
         } ?? course
         let bend = Self.delta(upcoming, from: course)
-        let target = course + min(75, max(-75, bend)) * (0.18 + approach * 0.46)
+        let target = course + min(64, max(-64, bend)) * (0.32 + approach * 0.38)
         let dt = min(0.6, max(0.06, elapsed))
         let alpha = 1 - exp(-dt / 0.42)
         let change = previous.map { Self.delta(target, from: $0.heading) * alpha } ?? 0
         heading = ((previous.map { $0.heading + min(72 * dt, max(-72 * dt, change)) } ?? course) + 360)
             .truncatingRemainder(dividingBy: 360)
-        let targetAltitude = 305 + speed * 13 - approach * (112 + speed * 2)
+        let targetAltitude = 260 + speed * 12 - approach * (84 + speed * 2)
         altitude = previous.map { $0.altitude + (targetAltitude - $0.altitude) * alpha } ?? targetAltitude
-        let targetPitch = 50 + speed * 0.16 - approach * 9
+        let targetPitch = 47 + speed * 0.24 - approach * 10
         let initialPitch = previous?.pitch ?? targetPitch
         pitch = pitched ? (initialPitch > 0 ? initialPitch + (targetPitch - initialPitch) * alpha : targetPitch) : 0
     }
