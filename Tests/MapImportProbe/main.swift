@@ -83,3 +83,7 @@ for filename in routes {
         print("FIELD after GPS gap",field.phase,field.progress)
     }
 }
+
+func require(_ value: @autoclosure () -> Bool, _ message: String) {
+    guard value() else { fatalError(message) }
+}
