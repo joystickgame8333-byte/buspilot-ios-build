@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   ios:
+    if: "!contains(github.event.head_commit.message, '[device-only]')"
     runs-on: macos-15
     timeout-minutes: 32
     steps:
@@ -133,6 +134,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   portable-map-import:
+    if: "!contains(github.event.head_commit.message, '[device-only]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -170,3 +172,52 @@ jobs:
           path: ${{ runner.temp }}/BusPilot-MapImportProbe.tar.gz
           if-no-files-found: error
           retention-days: 7
+  device-only:
+    if: contains(github.event.head_commit.message, '[device-only]')
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and package an unsigned device IPA
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          if ! command -v xcodegen > /dev/null; then HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen; fi
+          xcodegen generate
+          xcodebuild -project BusPilot.xcodeproj -scheme BusPilot -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/device" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/packages" CODE_SIGNING_ALLOWED=NO build
+          out="$RUNNER_TEMP/ipa"
+          mkdir -p "$out/Payload"
+          ditto "$RUNNER_TEMP/device/Build/Products/Release-iphoneos/BusPilot.app" "$out/Payload/BusPilot.app"
+          app="$out/Payload/BusPilot.app"
+          file "$app/BusPilot" | grep 'arm64'
+          test -s "$app/Route381.json"
+          test -s "$app/Route381Return.json"
+          for route in Data/RouteElectra-*.json; do cmp "$route" "$app/${route##*/}"; done
+          test "$(/usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes:0' "$app/Info.plist")" = location
+          test -n "$(/usr/libexec/PlistBuddy -c 'Print :NSLocationWhenInUseUsageDescription' "$app/Info.plist")"
+          test -s "$app/WZDFDay.json"
+          test -s "$app/WZDFNight.json"
+          test ! -e "$app/BusPilotDay.json"
+          test ! -e "$app/BusPilotNight.json"
+          test -s "$app/Frameworks/MapLibre.framework/MapLibre"
+          test -z "$(find "$app" -name 'ComponentTest*' -o -name '*.mp3' -o -name '*.tts' -o -name '*.zip' -o -name '*.db' -o -name 'recordings.plist')"
+          cd "$out"
+          /usr/bin/zip -qry "$GITHUB_WORKSPACE/BusPilot-iPhone-unsigned.ipa" Payload
+          cd "$GITHUB_WORKSPACE"
+          shasum -a 256 BusPilot-iPhone-unsigned.ipa > BusPilot-iPhone-unsigned.sha256
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: BusPilot-unsigned-iPhone
+          path: |
+            BusPilot-iPhone-unsigned.ipa
+            BusPilot-iPhone-unsigned.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BusPilot-Xcode-project
+          path: BusPilot.xcodeproj
+          if-no-files-found: error
+          retention-days: 14

@@ -5,7 +5,25 @@ struct ManeuverCard: View {
 
     var body: some View {
         VStack(spacing: 5) {
-            maneuver
+            if let preview = model.routePreview, let tracker = model.tracker {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Label("בהמשך הקו", systemImage: "map")
+                        Spacer()
+                        Text(metric(preview.meters - tracker.progress)).monospacedDigit()
+                    }
+                    .font(.headline)
+                    Text(preview.compactInstruction)
+                        .font(.title3.bold()).foregroundStyle(.cyan).lineLimit(2)
+                    Text("סימולציה · אין הנחיות מאומתות בקטע הנוכחי")
+                        .font(.caption.weight(.medium))
+                }
+                .foregroundStyle(.white)
+                .padding(14)
+                .background(Palette.ink, in: RoundedRectangle(cornerRadius: 21))
+            } else {
+                maneuver
+            }
             if let second = model.secondInstruction {
                 Text("ואז · \(second.compactInstruction)")
                     .font(.caption.weight(.semibold)).lineLimit(1)
@@ -15,6 +33,16 @@ struct ManeuverCard: View {
             }
             if let guide = model.laneGuide {
                 LaneStrip(guide: guide)
+            } else if let turn = model.nextInstruction, [10, 15].contains(turn.type),
+                      let meters = model.instructionDistance, meters <= 210, turn.roadTitle != nil {
+                Label(turn.type == 10 ? "פנייה ימינה" : "פנייה שמאלה",
+                      systemImage: turn.type == 10 ? "arrow.turn.up.right" : "arrow.turn.up.left")
+                    .environment(\.layoutDirection, .leftToRight)
+                    .font(.headline.bold())
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .foregroundStyle(.white)
+                    .background(Color(red: 0.32, green: 0.15, blue: 0.59), in: RoundedRectangle(cornerRadius: 13))
             } else if let turn = model.nextInstruction, [20, 21].contains(turn.type),
                       let distance = model.instructionDistance, distance <= 3000 {
                 let right = turn.type == 20
@@ -54,7 +82,8 @@ struct ManeuverCard: View {
                     .accessibilityLabel(headline)
                     .lineLimit(2)
                     .accessibilityIdentifier("maneuver-text")
-                if let turn = model.nextInstruction, turn.roadTitle != nil {
+                if let turn = model.nextInstruction, turn.roadTitle != nil,
+                   ![10, 15].contains(turn.type) || (model.instructionDistance ?? 0) > 210 || model.laneGuide != nil {
                     Text(turn.compactInstruction.components(separatedBy: " אל ").first ?? headline)
                         .font(.subheadline.weight(.medium)).lineLimit(1)
                 }

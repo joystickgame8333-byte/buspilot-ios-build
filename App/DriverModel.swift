@@ -152,6 +152,15 @@ final class DriverModel {
         if let recovery { return recovery.maneuvers.first { $0.meters >= recoveryAlong - 7 } }
         return tracker.matched == nil ? nil : tracker.nextManeuver
     }
+    // Keep the preview separate from lane arrows, camera focus and spoken cues.
+    var routePreview: Maneuver? {
+        guard mode == .simulation, recovery == nil, let tracker, tracker.phase == .onRoute,
+              tracker.matched != nil, nextInstruction == nil else { return nil }
+        return tracker.route.sections.lazy.flatMap(\.maneuvers).first {
+            $0.meters > tracker.progress && $0.junctionKind != nil && $0.type != 27
+        }
+    }
+
     var secondInstruction: Maneuver? {
         guard recovery == nil, let first = nextInstruction, let tracker,
               first.meters - tracker.progress <= 120 else { return nil }
