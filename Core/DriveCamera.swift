@@ -6,14 +6,14 @@ enum JunctionKind {
     func approachDistance(at speed: Double) -> Double {
         let velocity = min(36, max(0, speed))
         switch self {
-        case .street: return 110 + velocity * 7
-        case .exit: return 150 + velocity * 8
-        case .roundabout: return 130 + velocity * 7
+        case .street: return 65 + velocity * 5
+        case .exit: return 120 + velocity * 7
+        case .roundabout: return 105 + velocity * 6
         }
     }
 
     func focus(distance: Double, speed: Double) -> Double {
-        let span = approachDistance(at: speed)
+        let span = approachDistance(at: speed) + 40 + min(36, max(0, speed)) * 1.5
         let x = distance >= 0 ? min(1, max(0, (span - distance) / (span - 12)))
             : max(0, 1 + distance / 30)
         return x * x * (3 - 2 * x)
@@ -59,9 +59,9 @@ struct DriveCamera {
         let change = previous.map { Self.delta(target, from: $0.heading) * alpha } ?? 0
         heading = ((previous.map { $0.heading + min(72 * dt, max(-72 * dt, change)) } ?? course) + 360)
             .truncatingRemainder(dividingBy: 360)
-        let targetAltitude = 260 + speed * 12 - approach * (84 + speed * 2)
+        let targetAltitude = 272 + speed * 12 - approach * (84 + speed * 2)
         altitude = previous.map { $0.altitude + (targetAltitude - $0.altitude) * alpha } ?? targetAltitude
-        let targetPitch = 47 + speed * 0.24 - approach * 10
+        let targetPitch = 50 + speed * 0.19 - approach * 10
         let initialPitch = previous?.pitch ?? targetPitch
         pitch = pitched ? (initialPitch > 0 ? initialPitch + (targetPitch - initialPitch) * alpha : targetPitch) : 0
     }
