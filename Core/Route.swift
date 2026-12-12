@@ -35,7 +35,8 @@ struct Maneuver: Codable, Identifiable, Sendable {
     }
     var roadTitle: String? {
         guard junctionKind != nil else { return nil }
-        let destination = displayInstruction.components(separatedBy: " אל ").dropFirst().first
+        let destination = displayInstruction.components(separatedBy: " אל ").dropFirst().first?
+            .components(separatedBy: ". ").first
         guard let value = streetName ?? destination else { return nil }
         let name = value.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         guard !name.isEmpty, name.unicodeScalars.allSatisfy({

@@ -69,7 +69,10 @@ enum WZDFRoadLayers {
                     let color = palette(roadClass.paletteKey, night: night, day: roadClass.day, dark: roadClass.dark)
                     let fill = level < 0 ? color.withAlphaComponent(0.68) : color
                     let stroke = casing ? shade(color, factor: night ? 0.74 : 0.86) : fill
-                    let widths = casing ? roadClass.widths.mapValues { $0 + 1.2 } : roadClass.widths
+                    let widths = roadClass.widths.mapValues { width in
+                        let widened = width + min(2.4, max(0, width - 1) * 0.33)
+                        return casing ? widened + 1.25 : widened
+                    }
                     let group = roadClass.overviewGroup
                     let coarse = coverage["2-\(level)-\(group)"]?.minimum
                     let regional = coverage["1-\(level)-\(group)"]?.minimum
@@ -332,8 +335,15 @@ enum WZDFRoadLayers {
         return UIGraphicsImageRenderer(bounds: bounds, format: format).image { _ in
             let fill = number ? UIColor(red: 0.13, green: 0.33, blue: 0.40, alpha: 1)
                 : (night ? UIColor(white: 0.12, alpha: 0.94) : UIColor(white: 1, alpha: 0.94))
-            fill.setFill()
-            UIBezierPath(roundedRect: bounds, cornerRadius: number ? 4 : 3).fill()
+            if number {
+                fill.setFill()
+                UIBezierPath(roundedRect: bounds, cornerRadius: 4).fill()
+            } else {
+                var halo = attributes
+                halo[.strokeColor] = fill
+                halo[.strokeWidth] = 28
+                NSAttributedString(string: text, attributes: halo).draw(at: CGPoint(x: 5, y: 2))
+            }
             value.draw(at: CGPoint(x: 5, y: 2))
         }
     }

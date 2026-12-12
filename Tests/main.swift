@@ -23,6 +23,8 @@ let laneTurn = laneTurns[0]
 check(laneTurn.laneGuide?.lanes.map(\.active) == [false, false, false, true],
       "Jerusalem approach must preserve the physical left-to-right lane order")
 check(laneTurn.displayInstruction.contains("הצבי"), "Lane data is assigned to the wrong maneuver")
+check(laneTurn.roadTitle == "הצבי", "Road sign must use only the destination street")
+check(outboundTurns.contains { $0.roadTitle == "שדרות כלב בן יפונה" }, "Missing roundabout road name")
 let verifiedGuide = laneTurn.laneGuide!
 check(verifiedGuide.isVisible(at: laneTurn.meters - 130, turnMeters: laneTurn.meters, speed: 17, kind: .street)
       && !verifiedGuide.isVisible(at: laneTurn.meters - 130, turnMeters: laneTurn.meters, speed: 6, kind: .street)
